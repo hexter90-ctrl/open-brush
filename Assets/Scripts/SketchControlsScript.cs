@@ -211,6 +211,12 @@ namespace TiltBrush
             OpenQuillPanelSearchPopup = 13002,
             OpenNavigationPopup = 14000,
             ToggleExplicitHandGrab = 15000,
+            // Prompt animation (v3). TogglePreset: iParam1 = PromptAnimPreset.
+            PromptAnimTogglePreset = 16000,
+            PromptAnimTogglePlay = 16001,
+            PromptAnimClear = 16002,
+            PromptAnimVoice = 16003,
+            PromptAnimKeyboard = 16004,
         }
 
         public enum ControlsType
@@ -4994,6 +5000,39 @@ namespace TiltBrush
                 case GlobalCommands.ToggleExplicitHandGrab:
                     App.Instance.SetExplicitHandGrab(!App.Instance.UseExplicitHandGrab);
                     break;
+                case GlobalCommands.PromptAnimTogglePreset:
+                    {
+                        var preset = (PromptAnimPreset)iParam1;
+                        var manager = PromptAnimationManager.Instance;
+                        if (manager.IsPresetActiveOnSelectionOrActiveLayer(preset))
+                        {
+                            manager.RemovePresetFromSelectionOrActiveLayer(preset);
+                            PromptAnimationPanel.SetSharedStatus($"{preset} 해제했어요.");
+                        }
+                        else
+                        {
+                            manager.ApplyPresetToSelectionOrActiveLayer(preset);
+                            PromptAnimationPanel.SetSharedStatus(
+                                $"{preset} 적용했어요. (선택한 획 또는 활성 레이어)");
+                        }
+                        break;
+                    }
+                case GlobalCommands.PromptAnimTogglePlay:
+                    PromptAnimationManager.Instance.TogglePlay();
+                    PromptAnimationPanel.SetSharedStatus(
+                        PromptAnimationManager.Instance.IsPlaying
+                            ? "재생 중이에요." : "일시정지했어요.");
+                    break;
+                case GlobalCommands.PromptAnimClear:
+                    PromptAnimationManager.Instance.ClearAll();
+                    PromptAnimationPanel.SetSharedStatus("모든 애니메이션을 지웠어요.");
+                    break;
+                case GlobalCommands.PromptAnimVoice:
+                    PromptAnimationPanel.HandleVoiceCommand();
+                    break;
+                case GlobalCommands.PromptAnimKeyboard:
+                    PromptAnimationPanel.HandleKeyboardCommand();
+                    break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();
                     PointerManager.m_Instance.EatLineEnabledInput();
@@ -5608,6 +5647,11 @@ namespace TiltBrush
                 case GlobalCommands.StraightEdge: return PointerManager.m_Instance.StraightEdgeModeEnabled;
                 case GlobalCommands.StraightEdgeMeterDisplay: return PointerManager.m_Instance.StraightEdgeGuide.IsShowingMeter();
                 case GlobalCommands.ToggleExplicitHandGrab: return App.Instance.UseExplicitHandGrab;
+                case GlobalCommands.PromptAnimTogglePreset:
+                    return PromptAnimationManager.Instance
+                        .IsPresetActiveOnSelectionOrActiveLayer((PromptAnimPreset)iParam);
+                case GlobalCommands.PromptAnimTogglePlay:
+                    return PromptAnimationManager.Instance.IsPlaying;
                 case GlobalCommands.SymmetryPlane: return PointerManager.m_Instance.CurrentSymmetryMode == PointerManager.SymmetryMode.SinglePlane;
                 case GlobalCommands.MultiMirror: return PointerManager.m_Instance.MirrorModeEnabled;
                 case GlobalCommands.ToggleLinkedMirror: return SymmetryMirrors.Showing != null;
@@ -5653,6 +5697,8 @@ namespace TiltBrush
         public void NewSketch(bool fade)
         {
             bool keepSceneTransform = m_DisableWorldGrabbing;
+            // Restore animation base poses before memory/layers are cleared.
+            PromptAnimationManager.Instance.ResetAll();
             LightsControlScript.m_Instance.DiscoMode = false;
             m_WidgetManager.FollowingPath = false;
             SketchMemoryScript.m_Instance.ClearMemory();

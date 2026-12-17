@@ -178,6 +178,11 @@ namespace TiltBrush
                 ApplicationVersion = App.Config.m_VersionNumber,
             };
 
+            // Prompt animation: record the rules, and make sure the layer
+            // transforms above hold base poses rather than animation offsets.
+            metadata.PromptAnimations = PromptAnimationManager.Instance
+                .PrepareMetadataForSave(m_SelectedOnly, metadata.Layers);
+
             // Saved strokes contain no widgets, even when the selection includes widgets.
             if (!m_SelectedOnly)
             {

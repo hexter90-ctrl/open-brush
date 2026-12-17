@@ -756,6 +756,12 @@ namespace TiltBrush
                     App.Instance.SetOdsCameraTransforms(jsonData.ThumbnailCameraTransformInRoomSpace,
                         jsonData.SceneTransformInRoomSpace);
                     App.Scene.Pose = jsonData.SceneTransformInRoomSpace;
+                    // Restore animation base poses before the layers they
+                    // belong to are destroyed; rules from the loaded sketch
+                    // are restored below. Additive loads keep existing rules
+                    // and ignore the file's, since imported strokes collapse
+                    // onto a target layer and indices would not map.
+                    PromptAnimationManager.Instance.ResetAll();
                     App.Scene.ResetLayers(true);
                     LastThumbnail_SS = App.Scene.Pose.inverse *
                         jsonData.ThumbnailCameraTransformInRoomSpace;
@@ -844,6 +850,10 @@ namespace TiltBrush
                     {
                         WidgetManager.m_Instance.SetCameraPathDataFromTilt(jsonData.CameraPaths);
                     }
+                    // Null for sketches without animation; clears and stays
+                    // stopped in that case, otherwise restores and plays.
+                    PromptAnimationManager.Instance
+                        .RestoreFromMetadata(jsonData.PromptAnimations);
                     if (fileInfo is GoogleDriveSketchSet.GoogleDriveFileInfo gdInfo)
                     {
                         gdInfo.SourceId = jsonData.SourceId;

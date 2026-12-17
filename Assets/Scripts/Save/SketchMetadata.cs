@@ -654,6 +654,33 @@ namespace TiltBrush
         public TrTransform Transform { get; set; }
     }
 
+    // Prompt-driven animation rules (see PromptAnimationManager). Preset and
+    // TargetType are stored as strings so unknown values from newer versions
+    // can be skipped instead of failing the whole metadata parse. Stroke
+    // indices refer to the order strokes are written in the sketch file,
+    // which is memory-list order with disabled (erased) strokes removed.
+    [Serializable]
+    public class PromptAnimationRuleMetadata
+    {
+        public string TargetType { get; set; }
+        public int LayerIndex { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int[] StrokeIndices { get; set; }
+        public string Preset { get; set; }
+        public float Speed { get; set; }
+        public float Amplitude { get; set; }
+        public float Phase { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string Prompt { get; set; }
+    }
+
+    [Serializable]
+    public class PromptAnimationMetadata
+    {
+        public float GlobalSpeed { get; set; }
+        public PromptAnimationRuleMetadata[] Rules { get; set; }
+    }
+
     // TODO: deprecate (7.5b-only)
     // Left just to avoid breaking trusted testers' art
     [Serializable]
@@ -953,5 +980,10 @@ namespace TiltBrush
         public TiltPortal[] Portals { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public TiltGaussianCapture[] GaussianCaptures { get; set; }
+
+        // Prompt-driven animation rules. Unknown to older versions, which
+        // ignore the field; null when the sketch has no animation.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public PromptAnimationMetadata PromptAnimations { get; set; }
     }
 } // namespace TiltBrush

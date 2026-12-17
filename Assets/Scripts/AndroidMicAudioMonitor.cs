@@ -37,6 +37,10 @@ namespace TiltBrush
 
         public int SampleRate { get { return m_SampleRate; } }
         public bool IsCapturing { get { return m_MicClip != null && Microphone.IsRecording(m_DeviceName); } }
+        // True between Activate(true) and Activate(false), including while
+        // waiting for mic permission. PromptSpeechRecognizer uses this to
+        // suspend/restore capture around a recognition session.
+        public bool CaptureRequested { get { return m_CaptureRequested; } }
         public float LastPeak { get { return m_LastPeak; } }
 
         public void Activate(bool active)

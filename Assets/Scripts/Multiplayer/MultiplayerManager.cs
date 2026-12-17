@@ -210,7 +210,11 @@ namespace OpenBrush.Multiplayer
 
             // check if room exist to determine if user is room owner
             DoesRoomNameExist(RoomData.roomName);
-            if (!isUserRoomOwner) SketchMemoryScript.m_Instance.ClearMemory();
+            if (!isUserRoomOwner)
+            {
+                PromptAnimationManager.Instance.ResetAll();
+                SketchMemoryScript.m_Instance.ClearMemory();
+            }
 
             bool successData = false;
             if (m_Manager != null) successData = await m_Manager.JoinRoom(RoomData);
@@ -456,7 +460,11 @@ namespace OpenBrush.Multiplayer
             // the user is the room owner if is the firt to get in 
             isUserRoomOwner = m_Manager.GetPlayerCount() == 1 ? true : false;
             // if not room owner clear scene 
-            if (!isUserRoomOwner) SketchMemoryScript.m_Instance.ClearMemory();
+            if (!isUserRoomOwner)
+            {
+                PromptAnimationManager.Instance.ResetAll();
+                SketchMemoryScript.m_Instance.ClearMemory();
+            }
 
             m_LocalPlayer = playerData;
             m_LocalPlayer.PlayerId = id;

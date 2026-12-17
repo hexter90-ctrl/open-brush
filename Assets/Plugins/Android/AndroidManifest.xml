@@ -68,4 +68,12 @@
 <uses-feature
     android:name="android.hardware.xr.input.hand_tracking"
     android:required="false" />
+
+    <!-- SpeechRecognizer (prompt animation voice input): package-visibility
+         declaration so the recognition service is visible on Android 11+. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 </manifest>
