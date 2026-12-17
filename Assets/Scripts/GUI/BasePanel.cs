@@ -119,6 +119,7 @@ namespace TiltBrush
             AdminPanelViewOnly = 20302,
             KeijiroBrush = 20400,
             PromptAnimation = 20500,
+            Physics = 20600,
         }
 
         private enum FixedTransitionState

@@ -217,6 +217,13 @@ namespace TiltBrush
             PromptAnimClear = 16002,
             PromptAnimVoice = 16003,
             PromptAnimKeyboard = 16004,
+            // Physics mode (v4).
+            PhysicsDropAll = 16100,
+            PhysicsDropSelected = 16101,
+            PhysicsToggleFreeze = 16102,
+            PhysicsReset = 16103,
+            PhysicsBake = 16104,
+            PhysicsToggleFloor = 16105,
         }
 
         public enum ControlsType
@@ -5033,6 +5040,30 @@ namespace TiltBrush
                 case GlobalCommands.PromptAnimKeyboard:
                     PromptAnimationPanel.HandleKeyboardCommand();
                     break;
+                case GlobalCommands.PhysicsDropAll:
+                    PhysicsModePanel.SetSharedStatus(
+                        PhysicsModeManager.Instance.DropAll());
+                    break;
+                case GlobalCommands.PhysicsDropSelected:
+                    PhysicsModePanel.SetSharedStatus(
+                        PhysicsModeManager.Instance.DropSelected());
+                    break;
+                case GlobalCommands.PhysicsToggleFreeze:
+                    PhysicsModePanel.SetSharedStatus(
+                        PhysicsModeManager.Instance.ToggleFreeze());
+                    break;
+                case GlobalCommands.PhysicsReset:
+                    PhysicsModePanel.SetSharedStatus(
+                        PhysicsModeManager.Instance.ResetAll());
+                    break;
+                case GlobalCommands.PhysicsBake:
+                    PhysicsModePanel.SetSharedStatus(
+                        PhysicsModeManager.Instance.Bake());
+                    break;
+                case GlobalCommands.PhysicsToggleFloor:
+                    PhysicsModePanel.SetSharedStatus(
+                        PhysicsModeManager.Instance.ToggleFloorVisible());
+                    break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();
                     PointerManager.m_Instance.EatLineEnabledInput();
@@ -5699,6 +5730,7 @@ namespace TiltBrush
             bool keepSceneTransform = m_DisableWorldGrabbing;
             // Restore animation base poses before memory/layers are cleared.
             PromptAnimationManager.Instance.ResetAll();
+            PhysicsModeManager.Instance.ResetAll();
             LightsControlScript.m_Instance.DiscoMode = false;
             m_WidgetManager.FollowingPath = false;
             SketchMemoryScript.m_Instance.ClearMemory();
