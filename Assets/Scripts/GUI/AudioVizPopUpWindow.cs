@@ -22,17 +22,17 @@ namespace TiltBrush
     public class AudioVizPopUpWindow : PopUpWindow
     {
         [SerializeField] private GameObject m_CloseButton;
-        [SerializeField] private float m_AudioFoundDuration;
 
         [SerializeField] private LocalizedString m_AudioFoundText;
         [SerializeField] private TextMeshPro m_StatusText;
         [SerializeField] private int m_MaxStatusLength;
         [SerializeField] private Renderer m_HintText;
         [SerializeField] private float m_AudioSearchHintDelay = 2.0f;
+        [SerializeField] private GameObject m_SensitivitySliderPrefab;
 
         private bool m_AudioFound;
-        private float m_AudioFoundTimer;
         private float m_AudioSearchTimer;
+        private AdvancedSlider m_SensitivitySlider;
 
         override public void Init(GameObject rParent, string sText)
         {
@@ -46,6 +46,36 @@ namespace TiltBrush
             }
 #endif
             m_AudioFound = false;
+            CreateSensitivitySlider();
+        }
+
+        private void CreateSensitivitySlider()
+        {
+            if (m_SensitivitySlider != null || m_SensitivitySliderPrefab == null)
+            {
+                return;
+            }
+            // Same instantiation pattern as ScriptParametersPopUpWindow.
+            GameObject instance = Instantiate(m_SensitivitySliderPrefab, transform);
+            instance.name = "MicSensitivitySlider";
+            // Layout (popup-local, root scale 1.25): title text around
+            // y=0.42..0.67, AudioVis bar y=-0.1..0.1, status text
+            // y=-0.34..-0.14, close button centered y=-0.5. The slider
+            // sits in the status band (status text is hidden once audio
+            // is found) at the close button's depth.
+            instance.transform.localPosition = new Vector3(0, -0.25f, -0.04f);
+            instance.transform.localScale = Vector3.one;
+            instance.SetActive(true);
+
+            m_SensitivitySlider = instance.GetComponent<AdvancedSlider>();
+            m_SensitivitySlider.SliderType = SliderTypes.Float;
+            m_SensitivitySlider.SetMin(AudioCaptureManager.kMicSensitivityGainMin);
+            m_SensitivitySlider.SetMax(AudioCaptureManager.kMicSensitivityGainMax);
+            m_SensitivitySlider.SetDescriptionText("Mic Sensitivity");
+            m_SensitivitySlider.SetInitialValueAndUpdate(AudioCaptureManager.MicSensitivityGain);
+            m_SensitivitySlider.onUpdateValue.AddListener(
+                value => AudioCaptureManager.MicSensitivityGain = value.z);
+            m_SensitivitySlider.InteractionEnded += () => PlayerPrefs.Save();
         }
 
         void Update()
@@ -73,22 +103,16 @@ namespace TiltBrush
                 if (AudioCaptureManager.m_Instance.IsCapturingAudio)
                 {
                     m_WindowText.text = m_AudioFoundText.GetLocalizedStringAsync().Result;
-                    m_AudioFoundTimer = m_AudioFoundDuration;
                     m_AudioSearchTimer = 0.0f;
                     m_AudioFound = true;
-                    m_CloseButton.SetActive(false);
+                    // The popup stays open so the user can adjust mic
+                    // sensitivity; they close it with the close button.
+                    // Status text shares its band with the slider, so
+                    // hide it once it stops updating.
+                    m_StatusText.gameObject.SetActive(false);
+                    m_HintText.enabled = false;
                 }
                 m_AudioSearchTimer += Time.deltaTime;
-            }
-            else
-            {
-                // Close once we've told the user what's going on.
-                m_AudioFoundTimer -= Time.deltaTime;
-                m_HintText.enabled = false;
-                if (m_AudioFoundTimer <= 0.0f)
-                {
-                    DestroyPopUpWindow();
-                }
             }
         }
 
@@ -100,7 +124,11 @@ namespace TiltBrush
 
         override public bool RequestClose(bool bForceClose = false)
         {
-            if (bForceClose)
+            // The close button force-closes. Before audio is found that
+            // means "cancel" and turns audio-reactive mode off. Once
+            // audio is found the popup is just a settings surface, so
+            // closing it must leave audio-reactive mode running.
+            if (bForceClose && !m_AudioFound)
             {
                 App.Instance.ToggleAudioReactiveBrushesRequest();
             }

@@ -44,17 +44,30 @@ namespace TiltBrush
             m_OriginPosition = transform.localPosition;
         }
 
+        // Keijiro effect brushes share their base brush's name, so mark them in
+        // the description wherever they appear (main grid included).
+        private static string DescriptionTextFor(BrushDescriptor brush)
+        {
+            string description = brush.Description ?? string.Empty;
+            if (brush.m_Tags != null && brush.m_Tags.Contains("keijiro") &&
+                !description.EndsWith("(Keijiro)"))
+            {
+                description += " (Keijiro)";
+            }
+            return description;
+        }
+
         protected override void OnSelectedLocaleChanged(Locale locale)
         {
             if (m_Brush != null)
             {
                 if (Config.IsExperimental)
                 {
-                    SetDescriptionText(m_Brush.Description, m_Brush.m_DescriptionExtra);
+                    SetDescriptionText(DescriptionTextFor(m_Brush), m_Brush.m_DescriptionExtra);
                 }
                 else
                 {
-                    SetDescriptionText(m_Brush.Description);
+                    SetDescriptionText(DescriptionTextFor(m_Brush));
                 }
             }
         }
@@ -104,11 +117,11 @@ namespace TiltBrush
 
             if (Config.IsExperimental)
             {
-                SetDescriptionText(rBrush.Description, rBrush.m_DescriptionExtra);
+                SetDescriptionText(DescriptionTextFor(rBrush), rBrush.m_DescriptionExtra);
             }
             else
             {
-                SetDescriptionText(rBrush.Description);
+                SetDescriptionText(DescriptionTextFor(rBrush));
             }
             m_AudioReactiveIcon.SetActive(rBrush.m_AudioReactive &&
                 VisualizerManager.m_Instance.VisualsRequested);

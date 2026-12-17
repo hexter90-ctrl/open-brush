@@ -679,7 +679,6 @@ MonoBehaviour:
   m_PrevButton: {fileID: 0}
   m_NextButton: {fileID: 0}
   m_CloseButton: {fileID: 151928}
-  m_AudioFoundDuration: 3.5
   m_AudioFoundText:
     m_TableReference:
       m_TableCollectionName: GUID:c84355079ab3f3e4f8f3812258805f86
@@ -693,6 +692,7 @@ MonoBehaviour:
   m_MaxStatusLength: 26
   m_HintText: {fileID: 326137992438191712}
   m_AudioSearchHintDelay: 4
+  m_SensitivitySliderPrefab: {fileID: 4471627121253417836, guid: 73f56870960b5564e8849fe39bdfd7c2, type: 3}
   references:
     version: 2
     RefIds: []

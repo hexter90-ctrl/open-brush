@@ -516,7 +516,8 @@ namespace TiltBrush
                 type == BasePanel.PanelType.BrushExperimental || type == BasePanel.PanelType.BrushMobile ||
                 type == BasePanel.PanelType.ToolsAdvanced || type == BasePanel.PanelType.ToolsBasic ||
                 type == BasePanel.PanelType.Experimental || type == BasePanel.PanelType.ExtraPanel ||
-                type == BasePanel.PanelType.ExtraMobile || type == BasePanel.PanelType.ToolsAdvancedMobile;
+                type == BasePanel.PanelType.ExtraMobile || type == BasePanel.PanelType.ToolsAdvancedMobile ||
+                type == BasePanel.PanelType.KeijiroBrush;
         }
 
         void Awake()

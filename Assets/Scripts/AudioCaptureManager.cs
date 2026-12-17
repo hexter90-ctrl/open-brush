@@ -64,6 +64,41 @@ namespace TiltBrush
 
         static public AudioCaptureManager m_Instance;
 
+        // Microphone sensitivity boost. The Android mic path has no gain or
+        // normalization (unlike desktop system audio), so quiet mics barely
+        // move the visualizer. Samples are multiplied by this gain (and
+        // clamped) in AndroidMicAudioMonitor before ProcessAudio.
+        private const string kMicSensitivityGainKey = "Audio_MicSensitivityGain";
+        public const float kMicSensitivityGainMin = 0.5f;
+        public const float kMicSensitivityGainMax = 8.0f;
+        public const float kMicSensitivityGainDefault = 4.0f;
+
+        private static float s_MicSensitivityGain;
+        private static bool s_MicSensitivityGainLoaded;
+
+        public static float MicSensitivityGain
+        {
+            get
+            {
+                if (!s_MicSensitivityGainLoaded)
+                {
+                    s_MicSensitivityGain = Mathf.Clamp(
+                        PlayerPrefs.GetFloat(kMicSensitivityGainKey, kMicSensitivityGainDefault),
+                        kMicSensitivityGainMin, kMicSensitivityGainMax);
+                    s_MicSensitivityGainLoaded = true;
+                }
+                return s_MicSensitivityGain;
+            }
+            set
+            {
+                s_MicSensitivityGain = Mathf.Clamp(value, kMicSensitivityGainMin, kMicSensitivityGainMax);
+                s_MicSensitivityGainLoaded = true;
+                // Persisted on slider interaction end (PlayerPrefs.Save there),
+                // not on every change while dragging.
+                PlayerPrefs.SetFloat(kMicSensitivityGainKey, s_MicSensitivityGain);
+            }
+        }
+
         [SerializeField] private SystemAudioMonitor m_SystemAudio;
         [SerializeField] private GameObject m_FileAudio;
         [SerializeField] private GameObject m_AppAudio;

@@ -96,8 +96,18 @@ namespace TiltBrush
             }
 
 #if UNITY_ANDROID
+            // Peak is measured on the raw (pre-gain) signal so source
+            // detection thresholds keep their original meaning.
             UpdateAndroidMicPeak();
 #endif
+            float gain = AudioCaptureManager.MicSensitivityGain;
+            if (gain != 1.0f)
+            {
+                for (int i = 0; i < m_Samples.Length; ++i)
+                {
+                    m_Samples[i] = Mathf.Clamp(m_Samples[i] * gain, -1.0f, 1.0f);
+                }
+            }
             VisualizerManager.m_Instance.ProcessAudio(m_Samples, m_SampleRate);
         }
 

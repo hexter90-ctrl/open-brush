@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System.Linq;
 using UnityEngine;
 
 namespace TiltBrush
@@ -27,6 +28,9 @@ namespace TiltBrush
         [SerializeField] private float m_PadSwipeGiveMaxPercent = 0.5f;
         [SerializeField] private float m_PageFlipSpeed = 2f;
         [SerializeField] private float m_PageScrollRatio = 1.25f;
+        // When non-empty, this grid only shows brushes carrying one of these tags
+        // (e.g. the dedicated Keijiro panel). Empty keeps the default brush list.
+        [SerializeField] private string[] m_IncludeTags;
 
         // Internal data
 
@@ -230,16 +234,23 @@ namespace TiltBrush
             return App.VrSdk.VrControls.Brush.ControllerGeometry.Style != ControllerStyle.LogitechPen;
         }
 
+        private bool HasIncludeTags => m_IncludeTags != null && m_IncludeTags.Length > 0;
+
         void CountPages()
         {
             int numBrushes = m_TagFilteredBrushes.Length;
             m_NumPages = ((numBrushes - 1) / m_BrushButtons.Length) + 1;
 
-            float pages = (float)m_NumPages;
-            ControllerMaterialCatalog.m_Instance.BrushPage.SetFloat("_UsedIconCount", pages);
-            ControllerMaterialCatalog.m_Instance.BrushPageActive.SetFloat("_UsedIconCount", pages);
-            ControllerMaterialCatalog.m_Instance.BrushPageActive_LogitechPen.SetFloat(
-                "_UsedIconCount", pages);
+            // _UsedIconCount is global controller-pad state shared by every grid;
+            // only the default (untagged) grid may drive it.
+            if (!HasIncludeTags)
+            {
+                float pages = (float)m_NumPages;
+                ControllerMaterialCatalog.m_Instance.BrushPage.SetFloat("_UsedIconCount", pages);
+                ControllerMaterialCatalog.m_Instance.BrushPageActive.SetFloat("_UsedIconCount", pages);
+                ControllerMaterialCatalog.m_Instance.BrushPageActive_LogitechPen.SetFloat(
+                    "_UsedIconCount", pages);
+            }
 
             m_PadSwipePerPage = 1.0f / (float)m_NumPages;
         }
@@ -248,8 +259,9 @@ namespace TiltBrush
         {
             int numBrushes = m_TagFilteredBrushes.Length;
 
-            // If we have more than 2 pages, set the 2nd page as the starting page
-            int pageStartIndex = (numBrushes > m_BrushButtons.Length * 2) ? 1 : 0;
+            // If we have more than 2 pages, set the 2nd page as the starting page.
+            // Tag-filtered grids (e.g. Keijiro) always start on the first page.
+            int pageStartIndex = (!HasIncludeTags && numBrushes > m_BrushButtons.Length * 2) ? 1 : 0;
 
             m_PageIndex = pageStartIndex;
             m_RequestedPageIndex = m_PageIndex;
@@ -307,7 +319,9 @@ namespace TiltBrush
         // Since we cache brush textures, we need to deal with them getting Destroy()ed etc.
         void OnBrushCatalogChanged()
         {
-            m_TagFilteredBrushes = BrushCatalog.m_Instance.GetTagFilteredBrushList();
+            m_TagFilteredBrushes = HasIncludeTags
+                ? BrushCatalog.m_Instance.GetTagFilteredBrushList(m_IncludeTags.ToList(), null)
+                : BrushCatalog.m_Instance.GetTagFilteredBrushList();
 
             CountPages();
             RefreshButtonPositions();
