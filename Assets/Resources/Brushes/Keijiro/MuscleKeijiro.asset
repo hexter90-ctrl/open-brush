@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 5f5613de-7216-47c7-a367-d8857acf2bf0
   m_DurableName: MuscleKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 5c05c3856c7145b4fb040adc43b5ad22, type: 3}
   m_Tags:

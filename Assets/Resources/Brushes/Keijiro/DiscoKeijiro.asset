@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: f40654ae-d57f-4e43-9aae-c47a5507f713
   m_DurableName: DiscoKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 02c4483733486ec489655bc38e0aa393, type: 3}
   m_Tags:

@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 0dca408f-1989-4879-9b62-9e96a3d61a3d
   m_DurableName: MylarTubeKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 220476bfade514276958d90a1ced1a85, type: 3}
   m_Tags:

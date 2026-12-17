@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 6517ebce-f728-4df5-b0ab-81049a822d37
   m_DurableName: IcingKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 02c4483733486ec489655bc38e0aa393, type: 3}
   m_Tags:

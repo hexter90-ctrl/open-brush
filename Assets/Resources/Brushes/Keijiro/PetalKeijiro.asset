@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 97e89a9f-87a7-476a-9f70-6cec737888ee
   m_DurableName: PetalKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 1000010618154826, guid: dfb379db9b336304586d7a1417174dc2, type: 3}
   m_Tags:

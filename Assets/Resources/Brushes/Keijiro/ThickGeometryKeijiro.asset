@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: e7da2a5b-529c-4b90-a858-ec9611d8068d
   m_DurableName: ThickGeometryKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 532528810df86484f9dd1a7f075c3bfe, type: 3}
   m_Tags:

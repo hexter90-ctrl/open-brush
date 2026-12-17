@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 33b2db14-56e9-4bed-a96e-8e28ef29603a
   m_DurableName: TaperedHueShiftKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 486c6801b0558714fa4a188e0747d682, type: 3}
   m_Tags:

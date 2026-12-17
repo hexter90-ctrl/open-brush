@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 999fa840-5a1b-436e-bbb0-93c48c3687f3
   m_DurableName: SparksKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 1000014087813492, guid: 8438beec189531f46a5c7a7bfa41decf, type: 3}
   m_Tags:

@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: dbcf8156-5cb8-49ec-b44c-b7cfac03cc2f
   m_DurableName: OilPaintKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 486c6801b0558714fa4a188e0747d682, type: 3}
   m_Tags:

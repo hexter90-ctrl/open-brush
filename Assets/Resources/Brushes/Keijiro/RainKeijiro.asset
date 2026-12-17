@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 7e73ff2d-bb12-4d5f-935f-d3cb836edd61
   m_DurableName: RainKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 1000010989941394, guid: 4516b179af548e84abdd249693116c88, type: 3}
   m_Tags:

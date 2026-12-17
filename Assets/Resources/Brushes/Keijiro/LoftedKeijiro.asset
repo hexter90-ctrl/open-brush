@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 5e261155-24cf-4047-b42c-9b1223f56f53
   m_DurableName: LoftedKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 5bbbb9af16518694b9a0f9647888b63d, type: 3}
   m_Tags:

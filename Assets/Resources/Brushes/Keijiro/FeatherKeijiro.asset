@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 841b48cb-8b09-4a21-a964-c3a190b84cdf
   m_DurableName: FeatherKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 486c6801b0558714fa4a188e0747d682, type: 3}
   m_Tags:

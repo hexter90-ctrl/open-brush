@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: a0907648-4855-419d-a02c-6e8f30154ad3
   m_DurableName: DoubleFlatKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 486c6801b0558714fa4a188e0747d682, type: 3}
   m_Tags:

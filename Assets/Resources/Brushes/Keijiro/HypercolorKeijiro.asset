@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 5a4a20a3-57a5-4a5e-9c16-6d643019d569
   m_DurableName: HypercolorKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: cf7dd996c4883ef4ea7674b04e5f00ae, type: 3}
   m_Tags:

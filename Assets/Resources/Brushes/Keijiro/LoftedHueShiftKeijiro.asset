@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 968063cb-a44e-4f81-954d-91d190e417b7
   m_DurableName: Lofted (Hue Shift)Keijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 35b7961faacc6d843b2c94cfd29cfe4c, type: 3}
   m_Tags:

@@ -15,7 +15,7 @@ MonoBehaviour:
   m_Guid:
     m_storage: 3e4aeb4e-731e-459b-9871-21b5a5eb23e3
   m_DurableName: TaperedMarker_FlatKeijiro
-  m_CreationVersion: 
+  m_CreationVersion: 15.0
   m_ShaderVersion: 10.0
   m_BrushPrefab: {fileID: 100000, guid: 73ce5c63e307d8d409ecd9cc7049457f, type: 3}
   m_Tags:
