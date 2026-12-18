@@ -56,6 +56,8 @@
 
         <meta-data android:name="unityplayer.SkipPermissionsDialog" android:value="true" />
         <meta-data android:name="pvr.app.type" android:value="vr" />
+        <meta-data android:name="com.oculus.handtracking.version" android:value="V2.0" />
+        <meta-data android:name="com.oculus.handtracking.frequency" android:value="HIGH" />
     </application>
 
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -64,6 +66,9 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+    <!-- Hand tracking (v5): pinch draw / hand physics on Quest. -->
+    <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
+    <uses-feature android:name="oculus.software.handtracking" android:required="false" />
 
 <uses-feature
     android:name="android.hardware.xr.input.hand_tracking"
