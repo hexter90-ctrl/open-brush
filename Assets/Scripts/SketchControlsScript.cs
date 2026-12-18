@@ -217,19 +217,6 @@ namespace TiltBrush
             PromptAnimClear = 16002,
             PromptAnimVoice = 16003,
             PromptAnimKeyboard = 16004,
-            // Physics mode (v4).
-            PhysicsDropAll = 16100,
-            PhysicsDropSelected = 16101,
-            PhysicsToggleFreeze = 16102,
-            PhysicsReset = 16103,
-            PhysicsBake = 16104,
-            PhysicsToggleFloor = 16105,
-            PhysicsToggleWalls = 16106,
-            PhysicsToggleHands = 16107,
-            PhysicsGravityZero = 16108,
-            PhysicsGravityMoon = 16109,
-            PhysicsGravityEarth = 16110,
-            PhysicsGravityReverse = 16111,
         }
 
         public enum ControlsType
@@ -5046,54 +5033,6 @@ namespace TiltBrush
                 case GlobalCommands.PromptAnimKeyboard:
                     PromptAnimationPanel.HandleKeyboardCommand();
                     break;
-                case GlobalCommands.PhysicsDropAll:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.DropAll());
-                    break;
-                case GlobalCommands.PhysicsDropSelected:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.DropSelected());
-                    break;
-                case GlobalCommands.PhysicsToggleFreeze:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.ToggleFreeze());
-                    break;
-                case GlobalCommands.PhysicsReset:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.ResetAll());
-                    break;
-                case GlobalCommands.PhysicsBake:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.Bake());
-                    break;
-                case GlobalCommands.PhysicsToggleFloor:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.ToggleFloorVisible());
-                    break;
-                case GlobalCommands.PhysicsToggleWalls:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.ToggleWalls());
-                    break;
-                case GlobalCommands.PhysicsToggleHands:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.ToggleHands());
-                    break;
-                case GlobalCommands.PhysicsGravityZero:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.SetGravityPreset(0));
-                    break;
-                case GlobalCommands.PhysicsGravityMoon:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.SetGravityPreset(1));
-                    break;
-                case GlobalCommands.PhysicsGravityEarth:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.SetGravityPreset(2));
-                    break;
-                case GlobalCommands.PhysicsGravityReverse:
-                    PhysicsModePanel.SetSharedStatus(
-                        PhysicsModeManager.Instance.SetGravityPreset(3));
-                    break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();
                     PointerManager.m_Instance.EatLineEnabledInput();
@@ -5760,7 +5699,6 @@ namespace TiltBrush
             bool keepSceneTransform = m_DisableWorldGrabbing;
             // Restore animation base poses before memory/layers are cleared.
             PromptAnimationManager.Instance.ResetAll();
-            PhysicsModeManager.Instance.ResetAll();
             LightsControlScript.m_Instance.DiscoMode = false;
             m_WidgetManager.FollowingPath = false;
             SketchMemoryScript.m_Instance.ClearMemory();

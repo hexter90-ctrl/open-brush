@@ -54,6 +54,11 @@ namespace TiltBrush
             {
                 description += " (Keijiro)";
             }
+            if (brush.m_Tags != null && brush.m_Tags.Contains("torus") &&
+                !description.EndsWith("(Torus)"))
+            {
+                description += " (Torus)";
+            }
             return description;
         }
 

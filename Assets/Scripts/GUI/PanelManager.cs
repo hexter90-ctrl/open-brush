@@ -518,8 +518,8 @@ namespace TiltBrush
                 type == BasePanel.PanelType.Experimental || type == BasePanel.PanelType.ExtraPanel ||
                 type == BasePanel.PanelType.ExtraMobile || type == BasePanel.PanelType.ToolsAdvancedMobile ||
                 type == BasePanel.PanelType.KeijiroBrush ||
-                type == BasePanel.PanelType.PromptAnimation ||
-                type == BasePanel.PanelType.Physics;
+                type == BasePanel.PanelType.TorusBrush ||
+                type == BasePanel.PanelType.PromptAnimation;
         }
 
         void Awake()

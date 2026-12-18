@@ -183,11 +183,6 @@ namespace TiltBrush
             metadata.PromptAnimations = PromptAnimationManager.Instance
                 .PrepareMetadataForSave(m_SelectedOnly, metadata.Layers);
 
-            // Physics mode: bake current positions into the sketch data so
-            // the saved file matches the screen (geometry-only offsets
-            // would otherwise snap back on load).
-            PhysicsModeManager.Instance.PrepareForSave();
-
             // Saved strokes contain no widgets, even when the selection includes widgets.
             if (!m_SelectedOnly)
             {

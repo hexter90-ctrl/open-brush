@@ -762,7 +762,6 @@ namespace TiltBrush
                     // and ignore the file's, since imported strokes collapse
                     // onto a target layer and indices would not map.
                     PromptAnimationManager.Instance.ResetAll();
-                    PhysicsModeManager.Instance.ResetAll();
                     App.Scene.ResetLayers(true);
                     LastThumbnail_SS = App.Scene.Pose.inverse *
                         jsonData.ThumbnailCameraTransformInRoomSpace;
