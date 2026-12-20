@@ -217,6 +217,14 @@ namespace TiltBrush
             PromptAnimClear = 16002,
             PromptAnimVoice = 16003,
             PromptAnimKeyboard = 16004,
+            // Page: iParam1 = -1/+1. Tab: iParam1 = 0 presets, 1 list, 2 path.
+            // RemoveRule: iParam1 = index into PromptAnimationManager.Rules.
+            PromptAnimPage = 16005,
+            PromptAnimTab = 16006,
+            PromptAnimRemoveRule = 16007,
+            PromptAnimPathRecord = 16008,
+            PromptAnimPathMode = 16009,
+            PromptAnimPathFace = 16010,
         }
 
         public enum ControlsType
@@ -5032,6 +5040,24 @@ namespace TiltBrush
                     break;
                 case GlobalCommands.PromptAnimKeyboard:
                     PromptAnimationPanel.HandleKeyboardCommand();
+                    break;
+                case GlobalCommands.PromptAnimPage:
+                    PromptAnimationPanel.HandlePageCommand(iParam1);
+                    break;
+                case GlobalCommands.PromptAnimTab:
+                    PromptAnimationPanel.HandleTabCommand(iParam1);
+                    break;
+                case GlobalCommands.PromptAnimRemoveRule:
+                    PromptAnimationPanel.HandleRemoveRuleCommand(iParam1);
+                    break;
+                case GlobalCommands.PromptAnimPathRecord:
+                    PromptAnimationPanel.HandlePathRecordCommand();
+                    break;
+                case GlobalCommands.PromptAnimPathMode:
+                    PromptAnimationPanel.HandlePathModeCommand();
+                    break;
+                case GlobalCommands.PromptAnimPathFace:
+                    PromptAnimationPanel.HandlePathFaceCommand();
                     break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();

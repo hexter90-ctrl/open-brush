@@ -672,6 +672,17 @@ namespace TiltBrush
         public float Phase { get; set; }
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public string Prompt { get; set; }
+        // Per-stroke preset applied to a whole layer (bound to its strokes).
+        // Absent in older files, which defaults to false.
+        public bool AppliedToLayer { get; set; }
+        // PathFollow rules only. PathPoints is flattened xyz offsets from
+        // the first captured point, in the target's parent space.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string PathMode { get; set; }
+        public bool PathFaceDirection { get; set; }
+        public float PathSpeed { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public float[] PathPoints { get; set; }
     }
 
     [Serializable]

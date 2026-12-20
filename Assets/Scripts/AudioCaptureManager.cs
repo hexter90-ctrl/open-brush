@@ -67,11 +67,13 @@ namespace TiltBrush
         // Microphone sensitivity boost. The Android mic path has no gain or
         // normalization (unlike desktop system audio), so quiet mics barely
         // move the visualizer. Samples are multiplied by this gain (and
-        // clamped) in AndroidMicAudioMonitor before ProcessAudio.
+        // clamped) in AndroidMicAudioMonitor before ProcessAudio. The UI
+        // slider maps this range logarithmically (see AudioVizPopUpWindow),
+        // so each step is a constant ratio rather than a constant amount.
         private const string kMicSensitivityGainKey = "Audio_MicSensitivityGain";
         public const float kMicSensitivityGainMin = 0.5f;
-        public const float kMicSensitivityGainMax = 8.0f;
-        public const float kMicSensitivityGainDefault = 4.0f;
+        public const float kMicSensitivityGainMax = 24.0f;
+        public const float kMicSensitivityGainDefault = 8.0f;
 
         private static float s_MicSensitivityGain;
         private static bool s_MicSensitivityGainLoaded;
@@ -97,6 +99,63 @@ namespace TiltBrush
                 // not on every change while dragging.
                 PlayerPrefs.SetFloat(kMicSensitivityGainKey, s_MicSensitivityGain);
             }
+        }
+
+        // Noise gate threshold, in the same 0..1 domain as RawLevel01 /
+        // CurrentLevel01 (post-gain peak envelope). Mic signal whose
+        // envelope stays below this is not passed to the visualizer, so
+        // room noise does not keep audio-reactive brushes moving even at
+        // high sensitivity. There is no UI slider for it yet (the AudioViz
+        // popup has no room for a second slider); it is shown as the Gate
+        // line on the popup's level gauge and can be tuned here / via
+        // PlayerPrefs.
+        private const string kMicNoiseGateKey = "Audio_MicNoiseGate01";
+        public const float kMicNoiseGateMin = 0.01f;
+        public const float kMicNoiseGateMax = 0.5f;
+        public const float kMicNoiseGateDefault = 0.10f;
+
+        private static float s_MicNoiseGate;
+        private static bool s_MicNoiseGateLoaded;
+
+        public static float MicNoiseGate01
+        {
+            get
+            {
+                if (!s_MicNoiseGateLoaded)
+                {
+                    s_MicNoiseGate = Mathf.Clamp(
+                        PlayerPrefs.GetFloat(kMicNoiseGateKey, kMicNoiseGateDefault),
+                        kMicNoiseGateMin, kMicNoiseGateMax);
+                    s_MicNoiseGateLoaded = true;
+                }
+                return s_MicNoiseGate;
+            }
+            set
+            {
+                s_MicNoiseGate = Mathf.Clamp(value, kMicNoiseGateMin, kMicNoiseGateMax);
+                s_MicNoiseGateLoaded = true;
+                PlayerPrefs.SetFloat(kMicNoiseGateKey, s_MicNoiseGate);
+            }
+        }
+
+        // Live microphone level for other systems (level gauge, animation
+        // beat reaction, ...). Both are 0..1 peak-envelope values in the
+        // post-gain domain, i.e. what the visualizer sees after
+        // MicSensitivityGain is applied, updated every frame by
+        // AndroidMicAudioMonitor while the mic is capturing and reset to 0
+        // when capture stops. They are not fed by the app/system/file
+        // audio sources.
+        //
+        // RawLevel01 is the level before the noise gate; CurrentLevel01 is
+        // after the gate (0 while the envelope is below MicNoiseGate01,
+        // ramping to the raw level as the envelope rises above it).
+        public static float RawLevel01 { get; internal set; }
+        public static float CurrentLevel01 { get; internal set; }
+
+        internal static void ResetMicLevels()
+        {
+            RawLevel01 = 0.0f;
+            CurrentLevel01 = 0.0f;
         }
 
         [SerializeField] private SystemAudioMonitor m_SystemAudio;
