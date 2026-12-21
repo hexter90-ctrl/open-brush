@@ -53,7 +53,11 @@ namespace TiltBrush
         public const float UNITS_TO_METERS = .1f;
 
         // This is the name of the app, as displayed to the users running it.
+        #if XR_BRUSH_IDENTITY
+        public const string kAppDisplayName = "XR Brush";
+#else
         public const string kAppDisplayName = "Open Brush";
+#endif
         // This is the App name used when speaking to Google services
         public const string kGoogleServicesAppName = kAppDisplayName;
         // The name of the configuration file. You may want to change this if you think your users may

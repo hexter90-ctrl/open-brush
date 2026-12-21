@@ -1212,7 +1212,12 @@ static class BuildTiltBrush
                     break;
             }
 
-#if USE_QUEST_PACKAGE_NAME
+#if XR_BRUSH_IDENTITY
+            // XR Brush by HEXTER: separate sideload identity so it installs
+            // alongside the official Open Brush without restore warnings.
+            new_identifier = "com.hexter.xrbrush";
+            new_name = "XR Brush";
+#elif USE_QUEST_PACKAGE_NAME
             //Can't change Quest identifier
             new_identifier = "com.Icosa.OpenBrush";
 #elif ZAPBOX_SUPPORTED
@@ -1246,7 +1251,11 @@ static class BuildTiltBrush
                 PlayerSettings.SetApplicationIdentifier(TargetToGroup(target), new_identifier);
             }
             PlayerSettings.productName = new_name;
+            #if XR_BRUSH_IDENTITY
+            PlayerSettings.companyName = "HEXTER";
+#else
             PlayerSettings.companyName = kDisplayVendorName;
+#endif
         }
 
         public void Dispose()
