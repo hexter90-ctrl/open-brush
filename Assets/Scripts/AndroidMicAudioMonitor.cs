@@ -446,8 +446,12 @@ namespace TiltBrush
                     m_NativeBuffer.Call<AndroidJavaObject>(
                         "order", nativeOrder);
                 }
-                m_NativeBufferAddress = AndroidJNI.GetDirectBufferAddress(
-                    m_NativeBuffer.GetRawObject());
+                unsafe
+                {
+                    m_NativeBufferAddress = (IntPtr)
+                        AndroidJNI.GetDirectBufferAddress(
+                            m_NativeBuffer.GetRawObject());
+                }
                 return m_NativeBufferAddress != IntPtr.Zero;
             }
             catch (Exception ex)
