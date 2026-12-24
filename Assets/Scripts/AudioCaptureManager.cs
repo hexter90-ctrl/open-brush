@@ -208,10 +208,13 @@ namespace TiltBrush
         // NoiseSuppressor / AcousticEchoCanceler / AutomaticGainControl
         // effects explicitly disabled where present -- external venue
         // sound is far less aggressively filtered than on the voice
-        // path. Falls back to the Unity mic if AudioRecord cannot start
-        // or delivers no samples. Default on; toggled from the AudioViz
-        // popup so the two paths can be compared on the headset.
-        private const string kMicVenueModeKey = "Audio_MicVenueMode";
+        // path. Falls back to the Unity mic if AudioRecord cannot
+        // start, delivers no samples, or delivers exact silence.
+        // Default OFF (stage3 behaviour; key bumped to V2 so devices
+        // that saved the stage4 default-on start from the known-good
+        // Unity path); toggled from the AudioViz popup so the two
+        // paths can be compared on the headset.
+        private const string kMicVenueModeKey = "Audio_MicVenueModeV2";
         private static bool s_MicVenueMode;
         private static bool s_MicVenueModeLoaded;
 
@@ -221,7 +224,7 @@ namespace TiltBrush
             {
                 if (!s_MicVenueModeLoaded)
                 {
-                    s_MicVenueMode = PlayerPrefs.GetInt(kMicVenueModeKey, 1) != 0;
+                    s_MicVenueMode = PlayerPrefs.GetInt(kMicVenueModeKey, 0) != 0;
                     s_MicVenueModeLoaded = true;
                 }
                 return s_MicVenueMode;

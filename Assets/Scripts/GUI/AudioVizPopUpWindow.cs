@@ -483,6 +483,7 @@ namespace TiltBrush
             FixSensitivitySliderTexts();
             UpdateLevelGauge();
             UpdateAgcButton();
+            UpdateVenueButton();
 
             // Have we locked on to audio yet?
             if (!m_AudioFound)

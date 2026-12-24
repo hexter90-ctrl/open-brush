@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using System;
+using System.Runtime.InteropServices;
 using UnityEngine;
 #if UNITY_ANDROID
 using UnityEngine.Android;
@@ -83,7 +85,22 @@ namespace TiltBrush
         private AndroidJavaObject m_AudioRecord;
         private AndroidJavaObject[] m_DisabledEffects;
 #endif
-        private short[] m_NativeReadBuffer;
+        // Direct ByteBuffer for AudioRecord.read(ByteBuffer, ...).
+        // The short[] overload cannot be used through
+        // AndroidJavaObject: Unity marshals primitive arrays by copy,
+        // so Java fills its own copy and the C# array stays all-zero
+        // forever while read() happily returns a sample count. That
+        // was the stage4 regression: Venue mode delivered exact
+        // silence, the no-sample watchdog never fired (samples were
+        // "arriving"), and toggling Venue off could leave capture in
+        // a dead state with no retry. A direct buffer's memory is
+        // shared, so Marshal.Copy sees the real PCM16 data.
+        private const int kNativeBufferBytes = 8192;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private AndroidJavaObject m_NativeBuffer;
+        private IntPtr m_NativeBufferAddress;
+#endif
+        private byte[] m_NativeBytes;
         private float[] m_NativeRing;
         private int m_NativeRingWrite;
         private int m_NativeSamplesReceived;
@@ -91,6 +108,14 @@ namespace TiltBrush
         private bool m_NativeActive;
         private bool m_NativeFailed;
         private bool m_ActiveVenueMode;
+        // Exact-zero (digital silence) watchdogs. A live mic always
+        // has a noise floor, so seconds of bit-exact zeros mean the
+        // input path is broken (silent AudioRecord source, mic held
+        // by another recorder, marshaling failure), not a quiet room.
+        private float m_NativeZeroSeconds;
+        private float m_UnityZeroSeconds;
+        private int m_UnityRestartAttempts;
+        private float m_RestartRetrySeconds;
 
         public int SampleRate { get { return m_SampleRate; } }
         public bool IsCapturing
@@ -109,6 +134,11 @@ namespace TiltBrush
 
         public void Activate(bool active)
         {
+            if (active && !m_CaptureRequested)
+            {
+                m_UnityRestartAttempts = 0;
+                m_RestartRetrySeconds = 0.0f;
+            }
             m_CaptureRequested = active;
             if (active)
             {
@@ -140,11 +170,18 @@ namespace TiltBrush
 #endif
 
             // Venue-mode toggle takes effect immediately: restart the
-            // capture on the other input path.
-            if (AudioCaptureManager.MicVenueModeEnabled != m_ActiveVenueMode
-                && IsCapturing)
+            // capture on the other input path. This must also run
+            // when capture is currently dead (a failed start used to
+            // leave IsCapturing false forever, so toggling Venue off
+            // never restarted the Unity mic -- stage4 regression).
+            if (AudioCaptureManager.MicVenueModeEnabled != m_ActiveVenueMode)
             {
-                StopCapture();
+                m_NativeFailed = false;
+                m_UnityRestartAttempts = 0;
+                if (IsCapturing)
+                {
+                    StopCapture();
+                }
                 StartCapture();
                 if (!IsCapturing)
                 {
@@ -154,8 +191,20 @@ namespace TiltBrush
 
             if (!IsCapturing)
             {
+                // Never sit in a dead state while capture is requested:
+                // a start can fail transiently (mic still held by the
+                // previous AudioRecord session, permission race), so
+                // retry once a second until capture is live. This is
+                // what guarantees at least stage3 behaviour.
+                m_RestartRetrySeconds += Time.unscaledDeltaTime;
+                if (m_RestartRetrySeconds >= 1.0f)
+                {
+                    m_RestartRetrySeconds = 0.0f;
+                    StartCapture();
+                }
                 return;
             }
+            m_RestartRetrySeconds = 0.0f;
 
             EnsureSampleBuffer();
 
@@ -190,6 +239,34 @@ namespace TiltBrush
             // source detection thresholds keep their original meaning.
             ComputeRawPeakAndRms(out float rawPeak, out float rawRms);
             m_LastPeak = rawPeak;
+
+            if (!m_NativeActive)
+            {
+                // Unity-path silence watchdog: exact zeros for 4s mean
+                // the clip is not really recording (e.g. mic still held
+                // by a just-released AudioRecord). Restart a few times
+                // per activation instead of staying silent forever.
+                if (rawPeak <= 0.0f)
+                {
+                    m_UnityZeroSeconds += Time.unscaledDeltaTime;
+                    if (m_UnityZeroSeconds > 4.0f
+                        && m_UnityRestartAttempts < 3)
+                    {
+                        m_UnityRestartAttempts++;
+                        m_UnityZeroSeconds = 0.0f;
+                        Debug.LogWarning(
+                            "Unity mic: exact silence for 4s, restarting "
+                            + $"capture (attempt {m_UnityRestartAttempts})");
+                        StopCapture();
+                        StartCapture();
+                        return;
+                    }
+                }
+                else
+                {
+                    m_UnityZeroSeconds = 0.0f;
+                }
+            }
 
             float manualGain = AudioCaptureManager.MicSensitivityGain;
             bool agcEnabled = AudioCaptureManager.MicAgcEnabled;
@@ -321,11 +398,17 @@ namespace TiltBrush
                             StopNativeCapture();
                             continue;
                         }
-                        m_NativeReadBuffer = new short[4096];
+                        if (!AllocateNativeBuffer())
+                        {
+                            StopNativeCapture();
+                            continue;
+                        }
+                        m_NativeBytes = new byte[kNativeBufferBytes];
                         m_NativeRing = new float[16384];
                         m_NativeRingWrite = 0;
                         m_NativeSamplesReceived = 0;
                         m_NativeNoSampleSeconds = 0.0f;
+                        m_NativeZeroSeconds = 0.0f;
                         m_NativeActive = true;
                         AudioCaptureManager.MicInputSourceLabel = labels[i];
                         Debug.Log(
@@ -342,6 +425,40 @@ namespace TiltBrush
             }
 #endif
             return false;
+        }
+
+        private bool AllocateNativeBuffer()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using (var byteBufferClass = new AndroidJavaClass(
+                    "java.nio.ByteBuffer"))
+                {
+                    m_NativeBuffer = byteBufferClass.CallStatic<AndroidJavaObject>(
+                        "allocateDirect", kNativeBufferBytes);
+                }
+                using (var byteOrderClass = new AndroidJavaClass(
+                    "java.nio.ByteOrder"))
+                using (var nativeOrder = byteOrderClass.CallStatic<AndroidJavaObject>(
+                    "nativeOrder"))
+                {
+                    m_NativeBuffer.Call<AndroidJavaObject>(
+                        "order", nativeOrder);
+                }
+                m_NativeBufferAddress = AndroidJNI.GetDirectBufferAddress(
+                    m_NativeBuffer.GetRawObject());
+                return m_NativeBufferAddress != IntPtr.Zero;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning(
+                    $"Venue mic: direct buffer failed: {ex.Message}");
+                return false;
+            }
+#else
+            return false;
+#endif
         }
 
         private void DisablePlatformEffects(int sessionId)
@@ -415,7 +532,22 @@ namespace TiltBrush
                 m_AudioRecord = null;
             }
 #endif
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (m_NativeBuffer != null)
+            {
+                try
+                {
+                    m_NativeBuffer.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+                m_NativeBuffer = null;
+            }
+            m_NativeBufferAddress = IntPtr.Zero;
+#endif
             m_NativeActive = false;
+            m_NativeZeroSeconds = 0.0f;
         }
 
         // Reads available PCM16 into the ring and copies the latest
@@ -427,28 +559,63 @@ namespace TiltBrush
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
             {
-                int read = m_AudioRecord.Call<int>(
-                    "read", m_NativeReadBuffer, 0,
-                    m_NativeReadBuffer.Length, kReadNonBlocking);
-                if (read > 0)
+                m_NativeBuffer.Call<AndroidJavaObject>("clear");
+                int readBytes = m_AudioRecord.Call<int>(
+                    "read", m_NativeBuffer, kNativeBufferBytes,
+                    kReadNonBlocking);
+                if (readBytes > 0)
                 {
                     m_NativeNoSampleSeconds = 0.0f;
+                    Marshal.Copy(
+                        m_NativeBufferAddress, m_NativeBytes, 0,
+                        readBytes);
+                    int read = readBytes / 2;
+                    float peak = 0.0f;
                     for (int i = 0; i < read; ++i)
                     {
-                        m_NativeRing[m_NativeRingWrite] =
-                            m_NativeReadBuffer[i] / 32768.0f;
+                        float sample =
+                            BitConverter.ToInt16(m_NativeBytes, i * 2)
+                            / 32768.0f;
+                        peak = Mathf.Max(peak, Mathf.Abs(sample));
+                        m_NativeRing[m_NativeRingWrite] = sample;
                         m_NativeRingWrite =
                             (m_NativeRingWrite + 1) % m_NativeRing.Length;
                     }
                     m_NativeSamplesReceived += read;
+                    // Silence watchdog: samples arriving but bit-exact
+                    // zero for 2.5s means this source is delivering
+                    // digital silence (unsupported UNPROCESSED, mic
+                    // contention, ...). Fall back to the Unity mic for
+                    // the rest of the session instead of staying mute.
+                    if (peak <= 0.0f)
+                    {
+                        m_NativeZeroSeconds += Time.unscaledDeltaTime;
+                        if (m_NativeZeroSeconds > 2.5f)
+                        {
+                            Debug.LogWarning(
+                                "Venue mic: exact silence for 2.5s, "
+                                + "falling back to Unity microphone");
+                            m_NativeFailed = true;
+                            StopNativeCapture();
+                            StartCapture();
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        m_NativeZeroSeconds = 0.0f;
+                    }
                 }
                 else
                 {
+                    // 0 = nothing ready yet; negative = AudioRecord
+                    // error code. Either way, 3s without samples
+                    // falls back to the Unity mic.
                     m_NativeNoSampleSeconds += Time.unscaledDeltaTime;
                     if (m_NativeNoSampleSeconds > 3.0f)
                     {
                         Debug.LogWarning(
-                            "Venue mic: no samples for 3s, "
+                            $"Venue mic: no samples for 3s (read={readBytes}), "
                             + "falling back to Unity microphone");
                         m_NativeFailed = true;
                         StopNativeCapture();
@@ -457,7 +624,7 @@ namespace TiltBrush
                     return false;
                 }
             }
-            catch (System.Exception ex)
+            catch (Exception ex)
             {
                 Debug.LogWarning($"Venue mic read failed: {ex.Message}");
                 m_NativeFailed = true;
@@ -507,6 +674,7 @@ namespace TiltBrush
         {
             m_LevelEnvelope = 0.0f;
             m_GateFactor = 0.0f;
+            m_UnityZeroSeconds = 0.0f;
             ResetAgc();
             AudioCaptureManager.ResetMicLevels();
         }
@@ -680,7 +848,7 @@ namespace TiltBrush
             {
                 gate = Mathf.Clamp(
                     Mathf.Max(gate, m_NoiseFloor * gain * 1.6f),
-                    gate, 0.25f);
+                    gate, 0.20f);
             }
             AudioCaptureManager.EffectiveGate01 = gate;
             float target = Mathf.Clamp01((m_LevelEnvelope - gate) / (gate * 0.5f));
