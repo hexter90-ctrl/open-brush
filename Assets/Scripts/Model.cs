@@ -1141,22 +1141,28 @@ namespace TiltBrush
                 }
                 else if (ext == ".ply")
                 {
-                    bool isGsplatPly = IsGsplatPly(m_Location.AbsolutePath);
-                    go = isGsplatPly ? LoadGsplat(warnings) : LoadPly(warnings);
-                    if (isGsplatPly)
+                    // Gaussian splat import is disabled in XR Brush:
+                    // splat files are heavy enough to make the whole
+                    // app stutter on Quest (user report 2026-12-24),
+                    // and the sorting renderer costs frame time even
+                    // beside audio-reactive work. Regular point-cloud
+                    // PLY still loads; splat PLY is refused.
+                    if (IsGsplatPly(m_Location.AbsolutePath))
                     {
-                        FinishGsplatLoad(go, warnings);
+                        m_LoadError = new LoadError(
+                            "Gaussian splat import is disabled", ext);
                     }
                     else
                     {
+                        go = LoadPly(warnings);
                         CalcBoundsNonGltf(go);
                         EndCreatePrefab(go, warnings);
                     }
                 }
                 else if (ext == ".spz" || ext == ".sog")
                 {
-                    go = LoadGsplat(warnings);
-                    FinishGsplatLoad(go, warnings);
+                    m_LoadError = new LoadError(
+                        "Gaussian splat import is disabled", ext);
                 }
                 else if (ext == ".vox")
                 {
