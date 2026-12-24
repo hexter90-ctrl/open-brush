@@ -52,10 +52,10 @@ namespace TiltBrush
         // audio-source / noise-suppression / echo-cancellation control,
         // so platform voice processing cannot be switched off from here;
         // AGC + adaptive gate work on whatever the platform delivers.
-        private const float kAgcTargetLevel = 0.30f;
+        private const float kAgcTargetLevel = 0.35f;
         // Raw level below this is treated as no signal: AGC holds, then
         // relaxes toward 1x, instead of chasing the noise floor up.
-        private const float kAgcSignalFloor = 0.00025f;
+        private const float kAgcSignalFloor = 0.0003f;
         private float m_AgcGain = 1.0f;
         private float m_AgcEnvelope;   // slow raw level estimate
         private float m_NoiseFloor;    // raw minimum-statistics floor
@@ -260,20 +260,24 @@ namespace TiltBrush
         // (~150ms) when the post-manual level exceeds the target, slower
         // up (~800ms) when quiet-but-present external sound sits below
         // it, and only while the signal stands clear of the tracked
-        // noise floor. In silence the gain holds ~2s, then relaxes to
+        // noise floor. (Rise tau 1.2s: ~3s to reach working gain on
+        // quiet external sound, per simulation.) In silence the gain
+        // holds ~2s, then relaxes to
         // 1x so the next loud sound does not blast through at full AGC.
         private float UpdateAgc(float rawPeak, float rawRms, float manualGain)
         {
             float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
 
-            float level = Mathf.Max(rawRms * 4.0f, rawPeak * 0.8f);
+            float level = Mathf.Max(rawRms * 2.5f, rawPeak * 0.9f);
             float decay = Mathf.Exp(-dt / 0.4f);
             m_AgcEnvelope = Mathf.Max(level, m_AgcEnvelope * decay);
 
             // Minimum-statistics noise floor: falls quickly toward quiet
-            // moments, rises only over ~60s so continuous music does not
-            // quickly reclassify itself as noise (which would raise the
-            // adaptive gate back over the signal AGC just lifted).
+            // moments, but only rises while the input is quiet in
+            // absolute terms. Rising during continuous external sound
+            // would reclassify that sound as noise and lift the adaptive
+            // gate back over the signal AGC just raised (verified in
+            // simulation: gate closed again within ~15s).
             if (m_NoiseFloor <= 0.0f)
             {
                 // Seed low: seeding at the current envelope would make
@@ -286,14 +290,14 @@ namespace TiltBrush
                 float rate = 1.0f - Mathf.Exp(-dt / 0.5f);
                 m_NoiseFloor += (m_AgcEnvelope - m_NoiseFloor) * rate;
             }
-            else
+            else if (m_AgcEnvelope < 0.001f)
             {
-                float rate = 1.0f - Mathf.Exp(-dt / 60.0f);
+                float rate = 1.0f - Mathf.Exp(-dt / 30.0f);
                 m_NoiseFloor += (m_AgcEnvelope - m_NoiseFloor) * rate;
             }
 
             bool signalPresent = m_AgcEnvelope > kAgcSignalFloor
-                && (m_AgcEnvelope > m_NoiseFloor * 1.5f
+                && (m_AgcEnvelope > m_NoiseFloor * 1.6f
                     || m_AgcEnvelope > 0.01f);
             float maxAgc = Mathf.Min(
                 AudioCaptureManager.kMicAgcGainMax,
@@ -306,7 +310,7 @@ namespace TiltBrush
                 desired = Mathf.Clamp(
                     kAgcTargetLevel / Mathf.Max(m_AgcEnvelope * manualGain, 1e-6f),
                     AudioCaptureManager.kMicAgcGainMin, maxAgc);
-                tau = desired < m_AgcGain ? 0.15f : 0.8f;
+                tau = desired < m_AgcGain ? 0.15f : 1.2f;
             }
             else
             {
@@ -369,7 +373,7 @@ namespace TiltBrush
             if (agcEnabled)
             {
                 gate = Mathf.Clamp(
-                    Mathf.Max(gate, m_NoiseFloor * gain * 1.25f),
+                    Mathf.Max(gate, m_NoiseFloor * gain * 1.6f),
                     gate, 0.25f);
             }
             AudioCaptureManager.EffectiveGate01 = gate;
