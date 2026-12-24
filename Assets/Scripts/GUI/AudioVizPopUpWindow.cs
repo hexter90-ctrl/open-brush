@@ -66,6 +66,9 @@ namespace TiltBrush
         private TextOptionButton m_AgcButton;
         private string m_LastAgcLabel;
         private bool? m_LastAgcEnabled;
+        private TextOptionButton m_VenueButton;
+        private string m_LastVenueLabel;
+        private bool? m_LastVenueEnabled;
 
         override public void Init(GameObject rParent, string sText)
         {
@@ -82,6 +85,7 @@ namespace TiltBrush
             CreateSensitivitySlider();
             CreateLevelGauge();
             CreateAgcButton();
+            CreateVenueButton();
         }
 
         private void CreateSensitivitySlider()
@@ -322,6 +326,7 @@ namespace TiltBrush
                 + "loud close sound is pulled down. Tap to toggle.");
             m_LastAgcLabel = null;
             UpdateAgcButton();
+            UpdateVenueButton();
             // BaseButton captured its base scale / z during Awake, before
             // we positioned it; re-register so hover scaling uses our
             // transform.
@@ -348,6 +353,69 @@ namespace TiltBrush
             {
                 m_LastAgcEnabled = enabled;
                 m_AgcButton.SetButtonSelected(enabled);
+            }
+        }
+
+        // Venue-mode toggle under the sensitivity slider; the close
+        // button shifts right to make room. Label shows the input path
+        // actually in use (UNPROC / VOICE-REC / MIC / UNITY fallback).
+        private void CreateVenueButton()
+        {
+            if (m_VenueButton != null || m_TextButtonPrefab == null)
+            {
+                return;
+            }
+            if (m_CloseButton != null)
+            {
+                Vector3 closePosition = m_CloseButton.transform.localPosition;
+                closePosition.x = 0.38f;
+                m_CloseButton.transform.localPosition = closePosition;
+            }
+            GameObject instance = Instantiate(m_TextButtonPrefab, transform);
+            instance.name = "MicVenueModeToggle";
+            instance.transform.localPosition =
+                new Vector3(-0.18f, -0.38f, kGaugeZ);
+            instance.transform.localRotation = Quaternion.identity;
+            instance.transform.localScale = new Vector3(0.75f, 0.45f, 1f);
+            instance.SetActive(true);
+
+            m_VenueButton = instance.GetComponent<TextOptionButton>();
+            m_VenueButton.m_Command =
+                SketchControlsScript.GlobalCommands.ToggleMicVenueMode;
+            m_VenueButton.SetCommandParameters(-1);
+            m_VenueButton.m_ColorSelected = new Color(0.25f, 0.8f, 0.4f, 0.9f);
+            m_VenueButton.m_ColorDeselected = new Color(0f, 0f, 0f, 0f);
+            m_VenueButton.SetDescriptionText(
+                "Venue mode: unprocessed mic input + AGC for external "
+                + "sound. Off: default Unity microphone. Tap to toggle "
+                + "and compare the gauge.");
+            m_LastVenueLabel = null;
+            UpdateVenueButton();
+            m_VenueButton.RegisterComponent();
+        }
+
+        private void UpdateVenueButton()
+        {
+            if (m_VenueButton == null)
+            {
+                return;
+            }
+            bool enabled = AudioCaptureManager.MicVenueModeEnabled;
+            string source = AudioCaptureManager.MicInputSourceLabel;
+            string label = !enabled
+                ? "Venue OFF"
+                : string.IsNullOrEmpty(source)
+                    ? "Venue ON"
+                    : "Venue " + source;
+            if (label != m_LastVenueLabel)
+            {
+                m_LastVenueLabel = label;
+                m_VenueButton.ButtonLabel = label;
+            }
+            if (m_LastVenueEnabled != enabled)
+            {
+                m_LastVenueEnabled = enabled;
+                m_VenueButton.SetButtonSelected(enabled);
             }
         }
 

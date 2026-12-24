@@ -200,6 +200,45 @@ namespace TiltBrush
         // tracked noise floor, amplified by the total gain, would
         // otherwise hold the gate open on room noise alone.
         public static float CurrentAgcGain { get; internal set; } = 1.0f;
+
+        // Venue (performance) mic input mode. Off: Unity Microphone API
+        // (platform voice processing, no source/effect control). On:
+        // native Android AudioRecord, preferring UNPROCESSED when the
+        // device reports support, else VOICE_RECOGNITION, with
+        // NoiseSuppressor / AcousticEchoCanceler / AutomaticGainControl
+        // effects explicitly disabled where present -- external venue
+        // sound is far less aggressively filtered than on the voice
+        // path. Falls back to the Unity mic if AudioRecord cannot start
+        // or delivers no samples. Default on; toggled from the AudioViz
+        // popup so the two paths can be compared on the headset.
+        private const string kMicVenueModeKey = "Audio_MicVenueMode";
+        private static bool s_MicVenueMode;
+        private static bool s_MicVenueModeLoaded;
+
+        public static bool MicVenueModeEnabled
+        {
+            get
+            {
+                if (!s_MicVenueModeLoaded)
+                {
+                    s_MicVenueMode = PlayerPrefs.GetInt(kMicVenueModeKey, 1) != 0;
+                    s_MicVenueModeLoaded = true;
+                }
+                return s_MicVenueMode;
+            }
+            set
+            {
+                s_MicVenueMode = value;
+                s_MicVenueModeLoaded = true;
+                PlayerPrefs.SetInt(kMicVenueModeKey, value ? 1 : 0);
+                PlayerPrefs.Save();
+            }
+        }
+
+        // Short label of the input path actually in use, for the popup
+        // venue toggle: "UNPROC", "VOICE-REC", "MIC", "UNITY" (fallback
+        // or venue mode off), "" while capture is stopped.
+        public static string MicInputSourceLabel { get; internal set; } = "";
         public static float EffectiveGate01 { get; internal set; } = kMicNoiseGateDefault;
 
         internal static void ResetMicLevels()

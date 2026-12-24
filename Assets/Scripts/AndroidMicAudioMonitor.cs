@@ -50,8 +50,8 @@ namespace TiltBrush
         // kAgcTargetLevel post-gain; loud close sound pulls the gain
         // below 1x instead. Unity's Microphone API exposes no Android
         // audio-source / noise-suppression / echo-cancellation control,
-        // so platform voice processing cannot be switched off from here;
-        // AGC + adaptive gate work on whatever the platform delivers.
+        // so venue mode (below) bypasses it with a native AudioRecord;
+        // AGC + adaptive gate then work on the less-filtered signal.
         private const float kAgcTargetLevel = 0.35f;
         // Raw level below this is treated as no signal: AGC holds, then
         // relaxes toward 1x, instead of chasing the noise floor up.
@@ -61,8 +61,46 @@ namespace TiltBrush
         private float m_NoiseFloor;    // raw minimum-statistics floor
         private float m_SilenceSeconds;
 
+        // Venue-mode native input (see AudioCaptureManager.
+        // MicVenueModeEnabled). AndroidJavaObject AudioRecord reading
+        // PCM16 mono at 48kHz, non-blocking, into a ring buffer; the
+        // latest FFTSize samples feed the same gain/gate/AGC path as
+        // the Unity mic clip. Source preference: UNPROCESSED (only when
+        // AudioManager reports support -- otherwise Android silently
+        // treats it as DEFAULT with voice processing still on), then
+        // VOICE_RECOGNITION (no AGC/NS by spec), then MIC. Platform
+        // NoiseSuppressor / AcousticEchoCanceler / AutomaticGainControl
+        // effects are disabled on the session where present. Any
+        // failure, or 3s without samples, falls back to Unity
+        // Microphone for the rest of the capture session.
+        private const int kAudioSourceMic = 1;
+        private const int kAudioSourceVoiceRecognition = 6;
+        private const int kAudioSourceUnprocessed = 9;
+        private const int kChannelInMono = 16;
+        private const int kEncodingPcm16 = 2;
+        private const int kReadNonBlocking = 1;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private AndroidJavaObject m_AudioRecord;
+        private AndroidJavaObject[] m_DisabledEffects;
+#endif
+        private short[] m_NativeReadBuffer;
+        private float[] m_NativeRing;
+        private int m_NativeRingWrite;
+        private int m_NativeSamplesReceived;
+        private float m_NativeNoSampleSeconds;
+        private bool m_NativeActive;
+        private bool m_NativeFailed;
+        private bool m_ActiveVenueMode;
+
         public int SampleRate { get { return m_SampleRate; } }
-        public bool IsCapturing { get { return m_MicClip != null && Microphone.IsRecording(m_DeviceName); } }
+        public bool IsCapturing
+        {
+            get
+            {
+                return m_NativeActive
+                    || (m_MicClip != null && Microphone.IsRecording(m_DeviceName));
+            }
+        }
         // True between Activate(true) and Activate(false), including while
         // waiting for mic permission. PromptSpeechRecognizer uses this to
         // suspend/restore capture around a recognition session.
@@ -101,6 +139,19 @@ namespace TiltBrush
             }
 #endif
 
+            // Venue-mode toggle takes effect immediately: restart the
+            // capture on the other input path.
+            if (AudioCaptureManager.MicVenueModeEnabled != m_ActiveVenueMode
+                && IsCapturing)
+            {
+                StopCapture();
+                StartCapture();
+                if (!IsCapturing)
+                {
+                    return;
+                }
+            }
+
             if (!IsCapturing)
             {
                 return;
@@ -108,6 +159,15 @@ namespace TiltBrush
 
             EnsureSampleBuffer();
 
+            if (m_NativeActive)
+            {
+                if (!ReadNativeSamples())
+                {
+                    return;
+                }
+            }
+            else
+            {
             int micPosition = Microphone.GetPosition(m_DeviceName);
             if (micPosition < m_Samples.Length)
             {
@@ -123,6 +183,7 @@ namespace TiltBrush
             if (!m_MicClip.GetData(m_Samples, readPosition))
             {
                 return;
+            }
             }
 
             // Peak/RMS are measured on the raw (pre-gain) signal so
@@ -179,18 +240,263 @@ namespace TiltBrush
             }
 #endif
 
+            m_ActiveVenueMode = AudioCaptureManager.MicVenueModeEnabled;
+            if (m_ActiveVenueMode && !m_NativeFailed && StartNativeCapture())
+            {
+                return;
+            }
+
             SelectDeviceAndSampleRate();
             m_MicClip = Microphone.Start(m_DeviceName, true, kBufferSeconds, m_SampleRate);
             m_ClipSampleCount = m_MicClip != null ? m_MicClip.samples : 0;
+            AudioCaptureManager.MicInputSourceLabel =
+                m_MicClip != null ? "UNITY" : "";
+        }
+
+        private bool StartNativeCapture()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                bool unprocessedSupported = false;
+                using (var unityPlayer = new AndroidJavaClass(
+                    "com.unity3d.player.UnityPlayer"))
+                using (var activity = unityPlayer.GetStatic<AndroidJavaObject>(
+                    "currentActivity"))
+                using (var audioManager = activity.Call<AndroidJavaObject>(
+                    "getSystemService", "audio"))
+                {
+                    string property = audioManager.Call<string>(
+                        "getProperty",
+                        "android.media.property.SUPPORT_AUDIO_SOURCE_UNPROCESSED");
+                    unprocessedSupported = property == "true";
+                }
+
+                int[] sources = unprocessedSupported
+                    ? new[]
+                    {
+                        kAudioSourceUnprocessed,
+                        kAudioSourceVoiceRecognition,
+                        kAudioSourceMic,
+                    }
+                    : new[]
+                    {
+                        kAudioSourceVoiceRecognition,
+                        kAudioSourceMic,
+                    };
+                string[] labels = unprocessedSupported
+                    ? new[] { "UNPROC", "VOICE-REC", "MIC" }
+                    : new[] { "VOICE-REC", "MIC" };
+
+                using (var audioRecordClass = new AndroidJavaClass(
+                    "android.media.AudioRecord"))
+                {
+                    int minBuffer = audioRecordClass.CallStatic<int>(
+                        "getMinBufferSize", kPreferredSampleRate,
+                        kChannelInMono, kEncodingPcm16);
+                    if (minBuffer <= 0)
+                    {
+                        return false;
+                    }
+                    int bufferSize = Mathf.Max(minBuffer, kPreferredSampleRate);
+                    for (int i = 0; i < sources.Length; ++i)
+                    {
+                        var record = new AndroidJavaObject(
+                            "android.media.AudioRecord", sources[i],
+                            kPreferredSampleRate, kChannelInMono,
+                            kEncodingPcm16, bufferSize);
+                        if (record.Call<int>("getState") != 1)
+                        {
+                            record.Call("release");
+                            record.Dispose();
+                            continue;
+                        }
+                        m_AudioRecord = record;
+                        m_SampleRate = kPreferredSampleRate;
+                        DisablePlatformEffects(
+                            record.Call<int>("getAudioSessionId"));
+                        record.Call("startRecording");
+                        if (record.Call<int>("getRecordingState") != 3)
+                        {
+                            StopNativeCapture();
+                            continue;
+                        }
+                        m_NativeReadBuffer = new short[4096];
+                        m_NativeRing = new float[16384];
+                        m_NativeRingWrite = 0;
+                        m_NativeSamplesReceived = 0;
+                        m_NativeNoSampleSeconds = 0.0f;
+                        m_NativeActive = true;
+                        AudioCaptureManager.MicInputSourceLabel = labels[i];
+                        Debug.Log(
+                            $"Venue mic: AudioRecord source {labels[i]} "
+                            + $"(unprocessedSupported={unprocessedSupported})");
+                        return true;
+                    }
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"Venue mic start failed: {ex.Message}");
+                StopNativeCapture();
+            }
+#endif
+            return false;
+        }
+
+        private void DisablePlatformEffects(int sessionId)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            string[] effectClasses =
+            {
+                "android.media.audiofx.NoiseSuppressor",
+                "android.media.audiofx.AcousticEchoCanceler",
+                "android.media.audiofx.AutomaticGainControl",
+            };
+            var effects = new System.Collections.Generic.List<AndroidJavaObject>();
+            foreach (string effectClass in effectClasses)
+            {
+                try
+                {
+                    using (var cls = new AndroidJavaClass(effectClass))
+                    {
+                        if (!cls.CallStatic<bool>("isAvailable"))
+                        {
+                            continue;
+                        }
+                        var effect = cls.CallStatic<AndroidJavaObject>(
+                            "create", sessionId);
+                        if (effect != null)
+                        {
+                            effect.Call<int>("setEnabled", false);
+                            effects.Add(effect);
+                        }
+                    }
+                }
+                catch (System.Exception ex)
+                {
+                    Debug.LogWarning(
+                        $"Venue mic: disabling {effectClass} failed: {ex.Message}");
+                }
+            }
+            m_DisabledEffects = effects.ToArray();
+#endif
+        }
+
+        private void StopNativeCapture()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (m_DisabledEffects != null)
+            {
+                foreach (var effect in m_DisabledEffects)
+                {
+                    try
+                    {
+                        effect.Call("release");
+                        effect.Dispose();
+                    }
+                    catch (System.Exception)
+                    {
+                    }
+                }
+                m_DisabledEffects = null;
+            }
+            if (m_AudioRecord != null)
+            {
+                try
+                {
+                    m_AudioRecord.Call("stop");
+                    m_AudioRecord.Call("release");
+                    m_AudioRecord.Dispose();
+                }
+                catch (System.Exception)
+                {
+                }
+                m_AudioRecord = null;
+            }
+#endif
+            m_NativeActive = false;
+        }
+
+        // Reads available PCM16 into the ring and copies the latest
+        // FFTSize samples into m_Samples. Returns false until enough
+        // samples have arrived; falls back to the Unity mic if the
+        // native path delivers nothing for 3 seconds.
+        private bool ReadNativeSamples()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                int read = m_AudioRecord.Call<int>(
+                    "read", m_NativeReadBuffer, 0,
+                    m_NativeReadBuffer.Length, kReadNonBlocking);
+                if (read > 0)
+                {
+                    m_NativeNoSampleSeconds = 0.0f;
+                    for (int i = 0; i < read; ++i)
+                    {
+                        m_NativeRing[m_NativeRingWrite] =
+                            m_NativeReadBuffer[i] / 32768.0f;
+                        m_NativeRingWrite =
+                            (m_NativeRingWrite + 1) % m_NativeRing.Length;
+                    }
+                    m_NativeSamplesReceived += read;
+                }
+                else
+                {
+                    m_NativeNoSampleSeconds += Time.unscaledDeltaTime;
+                    if (m_NativeNoSampleSeconds > 3.0f)
+                    {
+                        Debug.LogWarning(
+                            "Venue mic: no samples for 3s, "
+                            + "falling back to Unity microphone");
+                        m_NativeFailed = true;
+                        StopNativeCapture();
+                        StartCapture();
+                    }
+                    return false;
+                }
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"Venue mic read failed: {ex.Message}");
+                m_NativeFailed = true;
+                StopNativeCapture();
+                StartCapture();
+                return false;
+            }
+#endif
+            if (m_NativeSamplesReceived < m_Samples.Length)
+            {
+                return false;
+            }
+            int start = m_NativeRingWrite - m_Samples.Length;
+            for (int i = 0; i < m_Samples.Length; ++i)
+            {
+                int index = (start + i) % m_NativeRing.Length;
+                if (index < 0)
+                {
+                    index += m_NativeRing.Length;
+                }
+                m_Samples[i] = m_NativeRing[index];
+            }
+            return true;
         }
 
         private void StopCapture()
         {
+            StopNativeCapture();
             if (Microphone.IsRecording(m_DeviceName))
             {
                 Microphone.End(m_DeviceName);
             }
             m_MicClip = null;
+            AudioCaptureManager.MicInputSourceLabel = "";
+            if (!m_CaptureRequested)
+            {
+                // Next explicit activation retries the native path.
+                m_NativeFailed = false;
+            }
 #if UNITY_ANDROID
             m_WaitingForPermission = false;
 #endif
