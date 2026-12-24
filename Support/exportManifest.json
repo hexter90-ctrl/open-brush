@@ -269,12 +269,8 @@
       "fragmentShader": "TaperedMarker_Flat-1a26b8c0-8a07-4f8a-9fac-d2ef36e0cad0-v10.0-fragment.glsl",
       "blendMode": 1,
       "enableCull": true,
-      "textures": {
-        "MainTex": "TaperedMarker_Flat-1a26b8c0-8a07-4f8a-9fac-d2ef36e0cad0-v10.0-MainTex.png"
-      },
-      "textureSizes": {
-        "MainTex": [ 512.0, 256.0 ]
-      },
+      "textures": {},
+      "textureSizes": {},
       "floatParams": {
         "Cutoff": 0.5
       },
@@ -1865,12 +1861,8 @@
       "fragmentShader": "TaperedWire-9568870f-8594-60f4-1b20-dfbc8a5eac0e-v10.0-fragment.glsl",
       "blendMode": 0,
       "enableCull": true,
-      "textures": {
-        "MainTex": "TaperedWire-9568870f-8594-60f4-1b20-dfbc8a5eac0e-v10.0-MainTex.png"
-      },
-      "textureSizes": {
-        "MainTex": [ 32.0, 32.0 ]
-      },
+      "textures": {},
+      "textureSizes": {},
       "floatParams": {
         "Shininess": 0.1,
         "Cutoff": 0.5
@@ -2168,12 +2160,8 @@
       "fragmentShader": "BubbleWand-eba3f993-f9a1-4d35-b84e-bb08f48981a4-v10.0-fragment.glsl",
       "blendMode": 0,
       "enableCull": false,
-      "textures": {
-        "MainTex": "BubbleWand-eba3f993-f9a1-4d35-b84e-bb08f48981a4-v10.0-MainTex.png"
-      },
-      "textureSizes": {
-        "MainTex": [ 128.0, 128.0 ]
-      },
+      "textures": {},
+      "textureSizes": {},
       "floatParams": {
         "ScrollRate": -0.54,
         "ScrollJitterIntensity": 0.3,
