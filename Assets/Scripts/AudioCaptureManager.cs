@@ -15,6 +15,9 @@
 using System.Collections;
 using UnityEngine;
 using UnityEngine.Networking;
+#if UNITY_ANDROID
+using UnityEngine.Android;
+#endif
 
 namespace TiltBrush
 {
@@ -162,8 +165,10 @@ namespace TiltBrush
         // external sound is present, down below 1x for loud close sound.
         // The noise gate then operates on the post-AGC signal with an
         // adaptive threshold derived from the tracked noise floor (see
-        // EffectiveGate01). Default on; toggled from the AudioViz popup.
-        private const string kMicAgcEnabledKey = "Audio_MicAgcEnabled";
+        // EffectiveGate01). Default OFF so the out-of-box path is exactly
+        // the stage3 manual-gain/fixed-gate path that was verified on
+        // the headset (key bumped to V2); toggled from the AudioViz popup.
+        private const string kMicAgcEnabledKey = "Audio_MicAgcEnabledV2";
         public const float kMicAgcGainMin = 0.25f;
         public const float kMicAgcGainMax = 48.0f;
         // Cap on MicSensitivityGain * AGC gain, so max manual + max AGC
@@ -179,7 +184,7 @@ namespace TiltBrush
             {
                 if (!s_MicAgcEnabledLoaded)
                 {
-                    s_MicAgcEnabled = PlayerPrefs.GetInt(kMicAgcEnabledKey, 1) != 0;
+                    s_MicAgcEnabled = PlayerPrefs.GetInt(kMicAgcEnabledKey, 0) != 0;
                     s_MicAgcEnabledLoaded = true;
                 }
                 return s_MicAgcEnabled;
@@ -244,12 +249,86 @@ namespace TiltBrush
         public static string MicInputSourceLabel { get; internal set; } = "";
         public static float EffectiveGate01 { get; internal set; } = kMicNoiseGateDefault;
 
+        // Live diagnostics for the AudioViz popup, so a dead input path
+        // is visible on the headset instead of a silent zero gauge:
+        // raw (pre-gain) peak of the latest frame and a short capture
+        // state ("PERM WAIT", "PERM DENIED", "MIC UNITY", "VENUE
+        // UNPROC", "SILENT-RESTART", "STOPPED", ...).
+        public static float MicRawPeak { get; internal set; }
+        public static string MicDiagState { get; internal set; } = "STOPPED";
+        public static bool MicPermissionDenied { get; internal set; }
+
+        public static bool HasMicPermission
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return Permission.HasUserAuthorizedPermission(Permission.Microphone);
+#else
+                return true;
+#endif
+            }
+        }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private static bool s_MicPermissionRequestInFlight;
+#endif
+
+        // Explicit RECORD_AUDIO request. The manifest declares the
+        // permission (verified in both stage3/stage4 APKs), but the
+        // request used to happen only deep inside mic capture start,
+        // which the app-audio probe could postpone indefinitely -- so
+        // no permission popup ever appeared and the gauge stayed at
+        // zero. Called when audio-reactive mode is requested and when
+        // the AudioViz popup opens. If the user has permanently
+        // denied it, Android shows nothing; MicPermissionDenied then
+        // drives the popup's settings guidance text.
+        public static void EnsureMicPermission()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (HasMicPermission)
+            {
+                MicPermissionDenied = false;
+                return;
+            }
+            if (s_MicPermissionRequestInFlight)
+            {
+                return;
+            }
+            s_MicPermissionRequestInFlight = true;
+            MicDiagState = "PERM WAIT";
+            var callbacks = new PermissionCallbacks();
+            callbacks.PermissionGranted += _ =>
+            {
+                s_MicPermissionRequestInFlight = false;
+                MicPermissionDenied = false;
+            };
+            callbacks.PermissionDenied += _ =>
+            {
+                s_MicPermissionRequestInFlight = false;
+                MicPermissionDenied = true;
+                MicDiagState = "PERM DENIED";
+            };
+            callbacks.PermissionRequestDismissed += _ =>
+            {
+                s_MicPermissionRequestInFlight = false;
+                if (!HasMicPermission)
+                {
+                    MicPermissionDenied = true;
+                    MicDiagState = "PERM DENIED";
+                }
+            };
+            Permission.RequestUserPermission(Permission.Microphone, callbacks);
+#endif
+        }
+
         internal static void ResetMicLevels()
         {
             RawLevel01 = 0.0f;
             CurrentLevel01 = 0.0f;
             CurrentAgcGain = 1.0f;
             EffectiveGate01 = MicNoiseGate01;
+            MicRawPeak = 0.0f;
         }
 
         [SerializeField] private SystemAudioMonitor m_SystemAudio;
@@ -278,8 +357,14 @@ namespace TiltBrush
             StopAndroidCaptureSources();
 #endif
 #if UNITY_ANDROID
-            // Probe Android sources in order: app audio, then mic.
-            m_Type = AudioCaptureType.App;
+            // Go straight to the microphone. The old app-audio-first
+            // probe only switched to Mic after 6s with no app-audio
+            // peak, and every UI/brush sound reset that timer -- so
+            // mic capture (and the RECORD_AUDIO permission request
+            // inside it) could be postponed indefinitely while the
+            // popup reported audio found and the gauge stayed at
+            // zero. XR Brush audio-reactive use is mic/venue-first.
+            m_Type = AudioCaptureType.Mic;
 #elif UNITY_IOS
             m_Type = AudioCaptureType.App;
 #else
@@ -412,7 +497,14 @@ namespace TiltBrush
                 case AudioCaptureType.File: return "Listening to audio file";
                 case AudioCaptureType.System: return m_SystemAudio.GetCaptureStatusMessage();
                 case AudioCaptureType.App: return "Listening to app audio";
-                case AudioCaptureType.Mic: return "Listening to microphone";
+                case AudioCaptureType.Mic:
+                    if (!HasMicPermission)
+                    {
+                        return MicPermissionDenied
+                            ? "Mic permission needed: Settings > Apps > XR Brush > Permissions > Microphone"
+                            : "Waiting for mic permission";
+                    }
+                    return "Listening to microphone";
                 case AudioCaptureType.Script: return "Scripted Waveform";
             }
             return "";
@@ -420,6 +512,10 @@ namespace TiltBrush
 
         public void CaptureAudio(bool bCapture)
         {
+            if (bCapture)
+            {
+                EnsureMicPermission();
+            }
             bool bWasRequested = CaptureRequested;
             m_CaptureRequestedCount += bCapture ? 1 : -1;
             Debug.Assert(m_CaptureRequestedCount >= 0);

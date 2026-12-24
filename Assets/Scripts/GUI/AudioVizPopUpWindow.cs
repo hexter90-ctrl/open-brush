@@ -70,6 +70,14 @@ namespace TiltBrush
         private string m_LastVenueLabel;
         private bool? m_LastVenueEnabled;
 
+        // Always-visible diagnostic line under the gauge: capture
+        // state, raw input peak, post-gate level, gate and AGC gain.
+        // A dead input path (permission denied, wedged mic, exact
+        // silence) reads as a named state here instead of a silent
+        // zero gauge.
+        private TextMeshPro m_DiagText;
+        private string m_LastDiagText;
+
         override public void Init(GameObject rParent, string sText)
         {
             base.Init(rParent, sText);
@@ -82,7 +90,12 @@ namespace TiltBrush
             }
 #endif
             m_AudioFound = false;
+            // Explicit RECORD_AUDIO request when the popup opens; if
+            // permanently denied, the diagnostic line shows the
+            // settings path instead of waiting forever.
+            AudioCaptureManager.EnsureMicPermission();
             CreateSensitivitySlider();
+            CreateDiagLabel();
             CreateLevelGauge();
             CreateAgcButton();
             CreateVenueButton();
@@ -419,6 +432,67 @@ namespace TiltBrush
             }
         }
 
+        private void CreateDiagLabel()
+        {
+            if (m_DiagText != null || m_StatusText == null)
+            {
+                return;
+            }
+            GameObject label = Instantiate(m_StatusText.gameObject, transform);
+            label.name = "MicDiag Label";
+            label.layer = gameObject.layer;
+            label.SetActive(true);
+            RectTransform rect = label.GetComponent<RectTransform>();
+            rect.anchorMin = new Vector2(0.5f, 0.5f);
+            rect.anchorMax = new Vector2(0.5f, 0.5f);
+            rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.sizeDelta = new Vector2(1.15f, 0.045f);
+            rect.anchoredPosition = new Vector2(0, -0.315f);
+            rect.localPosition = new Vector3(0, -0.315f, kGaugeZ);
+            rect.localRotation = Quaternion.identity;
+            rect.localScale = Vector3.one;
+            m_DiagText = label.GetComponent<TextMeshPro>();
+            m_DiagText.alignment = TextAlignmentOptions.Center;
+            m_DiagText.verticalAlignment = VerticalAlignmentOptions.Middle;
+            m_DiagText.fontSize = 0.34f;
+            m_DiagText.color = new Color(0.75f, 0.85f, 1.0f);
+            m_LastDiagText = null;
+            UpdateDiagLabel();
+        }
+
+        private void UpdateDiagLabel()
+        {
+            if (m_DiagText == null)
+            {
+                return;
+            }
+            string text;
+            if (!AudioCaptureManager.HasMicPermission)
+            {
+                text = AudioCaptureManager.MicPermissionDenied
+                    ? "MIC PERMISSION NEEDED: Settings > Apps > XR Brush > Permissions > Microphone"
+                    : "WAITING FOR MIC PERMISSION...";
+            }
+            else
+            {
+                text = string.Format(CultureInfo.InvariantCulture,
+                    "{0}  peak {1:0.0000}  lvl {2:0.00}  gate {3:0.00}  AGC {4}",
+                    AudioCaptureManager.MicDiagState,
+                    AudioCaptureManager.MicRawPeak,
+                    AudioCaptureManager.CurrentLevel01,
+                    AudioCaptureManager.EffectiveGate01,
+                    AudioCaptureManager.MicAgcEnabled
+                        ? string.Format(CultureInfo.InvariantCulture,
+                            "{0:0.0}x", AudioCaptureManager.CurrentAgcGain)
+                        : "OFF");
+            }
+            if (text != m_LastDiagText)
+            {
+                m_LastDiagText = text;
+                m_DiagText.text = text;
+            }
+        }
+
         private void UpdateLevelGauge()
         {
             if (m_GaugeRoot == null)
@@ -484,6 +558,7 @@ namespace TiltBrush
             UpdateLevelGauge();
             UpdateAgcButton();
             UpdateVenueButton();
+            UpdateDiagLabel();
 
             // Have we locked on to audio yet?
             if (!m_AudioFound)

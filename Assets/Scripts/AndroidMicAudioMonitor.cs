@@ -1,4 +1,4 @@
-// Copyright 2020 The Tilt Brush Authors
+﻿// Copyright 2020 The Tilt Brush Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -116,6 +116,8 @@ namespace TiltBrush
         private float m_UnityZeroSeconds;
         private int m_UnityRestartAttempts;
         private float m_RestartRetrySeconds;
+        private int m_LastMicPosition = -1;
+        private float m_MicPositionStuckSeconds;
 
         public int SampleRate { get { return m_SampleRate; } }
         public bool IsCapturing
@@ -162,6 +164,9 @@ namespace TiltBrush
             {
                 if (!Permission.HasUserAuthorizedPermission(Permission.Microphone))
                 {
+                    AudioCaptureManager.MicDiagState =
+                        AudioCaptureManager.MicPermissionDenied
+                            ? "PERM DENIED" : "PERM WAIT";
                     return;
                 }
                 m_WaitingForPermission = false;
@@ -218,6 +223,27 @@ namespace TiltBrush
             else
             {
             int micPosition = Microphone.GetPosition(m_DeviceName);
+            if (micPosition == m_LastMicPosition)
+            {
+                // Clip position not advancing: recording is wedged
+                // (mic held elsewhere / route change). Restart instead
+                // of reading the same stale window forever.
+                m_MicPositionStuckSeconds += Time.unscaledDeltaTime;
+                if (m_MicPositionStuckSeconds > 2.0f)
+                {
+                    m_MicPositionStuckSeconds = 0.0f;
+                    m_LastMicPosition = -1;
+                    m_UnityRestartAttempts++;
+                    AudioCaptureManager.MicDiagState = "STUCK-RESTART";
+                    Debug.LogWarning(
+                        "Unity mic: position stuck for 2s, restarting capture");
+                    StopCapture();
+                    StartCapture();
+                }
+                return;
+            }
+            m_LastMicPosition = micPosition;
+            m_MicPositionStuckSeconds = 0.0f;
             if (micPosition < m_Samples.Length)
             {
                 return;
@@ -239,6 +265,10 @@ namespace TiltBrush
             // source detection thresholds keep their original meaning.
             ComputeRawPeakAndRms(out float rawPeak, out float rawRms);
             m_LastPeak = rawPeak;
+            AudioCaptureManager.MicRawPeak = rawPeak;
+            AudioCaptureManager.MicDiagState = m_NativeActive
+                ? "VENUE " + AudioCaptureManager.MicInputSourceLabel
+                : "MIC UNITY";
 
             if (!m_NativeActive)
             {
@@ -248,12 +278,16 @@ namespace TiltBrush
                 // per activation instead of staying silent forever.
                 if (rawPeak <= 0.0f)
                 {
+                    // No restart cap: capping at 3 left a permanently
+                    // silent capture if the mic stayed contended
+                    // longer than ~12s. A live mic always has a noise
+                    // floor, so exact zeros are never a quiet room.
                     m_UnityZeroSeconds += Time.unscaledDeltaTime;
-                    if (m_UnityZeroSeconds > 4.0f
-                        && m_UnityRestartAttempts < 3)
+                    if (m_UnityZeroSeconds > 4.0f)
                     {
                         m_UnityRestartAttempts++;
                         m_UnityZeroSeconds = 0.0f;
+                        AudioCaptureManager.MicDiagState = "SILENT-RESTART";
                         Debug.LogWarning(
                             "Unity mic: exact silence for 4s, restarting "
                             + $"capture (attempt {m_UnityRestartAttempts})");
@@ -265,6 +299,7 @@ namespace TiltBrush
                 else
                 {
                     m_UnityZeroSeconds = 0.0f;
+                    m_UnityRestartAttempts = 0;
                 }
             }
 
@@ -311,8 +346,10 @@ namespace TiltBrush
 #if UNITY_ANDROID
             if (!Permission.HasUserAuthorizedPermission(Permission.Microphone))
             {
+                // No capture without permission; Update() starts it
+                // automatically once granted.
                 m_WaitingForPermission = true;
-                Permission.RequestUserPermission(Permission.Microphone);
+                AudioCaptureManager.EnsureMicPermission();
                 return;
             }
 #endif
@@ -662,7 +699,13 @@ namespace TiltBrush
                 Microphone.End(m_DeviceName);
             }
             m_MicClip = null;
+            m_LastMicPosition = -1;
+            m_MicPositionStuckSeconds = 0.0f;
             AudioCaptureManager.MicInputSourceLabel = "";
+            if (!m_CaptureRequested)
+            {
+                AudioCaptureManager.MicDiagState = "STOPPED";
+            }
             if (!m_CaptureRequested)
             {
                 // Next explicit activation retries the native path.
