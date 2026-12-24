@@ -40,6 +40,27 @@ namespace TiltBrush
         private float m_LevelEnvelope;
         private float m_GateFactor;
 
+        // AGC state (see AudioCaptureManager.MicAgcEnabled). The Quest
+        // mic is tuned for the wearer's voice: distant venue sound can
+        // arrive 30-40dB below speech, so at the old fixed manual gain
+        // (max 24x) it stayed under the fixed 0.10 gate and the
+        // visualizer received silence, while speech clipped. AGC tracks
+        // a slow raw-level envelope and a minimum-statistics noise floor,
+        // then adapts an extra gain so sustained external sound reaches
+        // kAgcTargetLevel post-gain; loud close sound pulls the gain
+        // below 1x instead. Unity's Microphone API exposes no Android
+        // audio-source / noise-suppression / echo-cancellation control,
+        // so platform voice processing cannot be switched off from here;
+        // AGC + adaptive gate work on whatever the platform delivers.
+        private const float kAgcTargetLevel = 0.30f;
+        // Raw level below this is treated as no signal: AGC holds, then
+        // relaxes toward 1x, instead of chasing the noise floor up.
+        private const float kAgcSignalFloor = 0.00025f;
+        private float m_AgcGain = 1.0f;
+        private float m_AgcEnvelope;   // slow raw level estimate
+        private float m_NoiseFloor;    // raw minimum-statistics floor
+        private float m_SilenceSeconds;
+
         public int SampleRate { get { return m_SampleRate; } }
         public bool IsCapturing { get { return m_MicClip != null && Microphone.IsRecording(m_DeviceName); } }
         // True between Activate(true) and Activate(false), including while
@@ -104,25 +125,37 @@ namespace TiltBrush
                 return;
             }
 
-            // Peak is measured on the raw (pre-gain) signal so source
-            // detection thresholds keep their original meaning.
-            float rawPeak = ComputeRawPeak();
+            // Peak/RMS are measured on the raw (pre-gain) signal so
+            // source detection thresholds keep their original meaning.
+            ComputeRawPeakAndRms(out float rawPeak, out float rawRms);
             m_LastPeak = rawPeak;
 
-            float gain = AudioCaptureManager.MicSensitivityGain;
-            float gateFactor = UpdateLevelAndGate(rawPeak, gain);
+            float manualGain = AudioCaptureManager.MicSensitivityGain;
+            bool agcEnabled = AudioCaptureManager.MicAgcEnabled;
+            float agcGain = agcEnabled
+                ? UpdateAgc(rawPeak, rawRms, manualGain)
+                : ResetAgc();
+            float gain = manualGain * agcGain;
+            float gateFactor = UpdateLevelAndGate(rawPeak, gain, agcEnabled);
 
-            // Sensitivity gain and noise gate are applied together: while
-            // the gate is closed the visualizer receives silence, so room
-            // noise does not move audio-reactive brushes.
+            // Manual gain, AGC gain and noise gate are applied together:
+            // while the gate is closed the visualizer receives silence,
+            // so room noise does not move audio-reactive brushes. With
+            // AGC on, a soft limiter replaces the hard clamp so loud
+            // close speech saturates smoothly instead of clipping into
+            // FFT harmonics; with AGC off the old clamp is kept exactly.
             float combinedGain = gain * gateFactor;
-            if (combinedGain != 1.0f)
+            if (combinedGain != 1.0f || agcEnabled)
             {
                 for (int i = 0; i < m_Samples.Length; ++i)
                 {
-                    m_Samples[i] = Mathf.Clamp(m_Samples[i] * combinedGain, -1.0f, 1.0f);
+                    float sample = m_Samples[i] * combinedGain;
+                    m_Samples[i] = agcEnabled
+                        ? SoftLimit(sample)
+                        : Mathf.Clamp(sample, -1.0f, 1.0f);
                 }
             }
+            AudioCaptureManager.CurrentAgcGain = agcGain;
             VisualizerManager.m_Instance.ProcessAudio(m_Samples, m_SampleRate);
         }
 
@@ -168,7 +201,17 @@ namespace TiltBrush
         {
             m_LevelEnvelope = 0.0f;
             m_GateFactor = 0.0f;
+            ResetAgc();
             AudioCaptureManager.ResetMicLevels();
+        }
+
+        private float ResetAgc()
+        {
+            m_AgcGain = 1.0f;
+            m_AgcEnvelope = 0.0f;
+            m_NoiseFloor = 0.0f;
+            m_SilenceSeconds = 0.0f;
+            return 1.0f;
         }
 
         private void EnsureSampleBuffer()
@@ -195,22 +238,113 @@ namespace TiltBrush
             }
         }
 
-        private float ComputeRawPeak()
+        private void ComputeRawPeakAndRms(out float peak, out float rms)
         {
-            float peak = 0.0f;
+            peak = 0.0f;
+            float sumSquares = 0.0f;
             for (int i = 0; i < m_Samples.Length; ++i)
             {
                 float sample = m_Samples[i];
                 peak = Mathf.Max(peak, Mathf.Abs(sample));
+                sumSquares += sample * sample;
+            }
+            rms = m_Samples.Length > 0
+                ? Mathf.Sqrt(sumSquares / m_Samples.Length)
+                : 0.0f;
+        }
+
+        // Adapts and returns the AGC gain for this frame. Level estimate
+        // blends RMS (stable for sustained music) with peak (transients),
+        // smoothed with instant attack / ~400ms release so beats do not
+        // pump the gain. Gain moves in the log domain: fast down
+        // (~150ms) when the post-manual level exceeds the target, slower
+        // up (~800ms) when quiet-but-present external sound sits below
+        // it, and only while the signal stands clear of the tracked
+        // noise floor. In silence the gain holds ~2s, then relaxes to
+        // 1x so the next loud sound does not blast through at full AGC.
+        private float UpdateAgc(float rawPeak, float rawRms, float manualGain)
+        {
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+
+            float level = Mathf.Max(rawRms * 4.0f, rawPeak * 0.8f);
+            float decay = Mathf.Exp(-dt / 0.4f);
+            m_AgcEnvelope = Mathf.Max(level, m_AgcEnvelope * decay);
+
+            // Minimum-statistics noise floor: falls quickly toward quiet
+            // moments, rises only over ~60s so continuous music does not
+            // quickly reclassify itself as noise (which would raise the
+            // adaptive gate back over the signal AGC just lifted).
+            if (m_NoiseFloor <= 0.0f)
+            {
+                // Seed low: seeding at the current envelope would make
+                // already-playing external sound its own noise floor and
+                // AGC would never engage.
+                m_NoiseFloor = Mathf.Min(m_AgcEnvelope, kAgcSignalFloor);
+            }
+            else if (m_AgcEnvelope < m_NoiseFloor)
+            {
+                float rate = 1.0f - Mathf.Exp(-dt / 0.5f);
+                m_NoiseFloor += (m_AgcEnvelope - m_NoiseFloor) * rate;
+            }
+            else
+            {
+                float rate = 1.0f - Mathf.Exp(-dt / 60.0f);
+                m_NoiseFloor += (m_AgcEnvelope - m_NoiseFloor) * rate;
             }
 
-            return peak;
+            bool signalPresent = m_AgcEnvelope > kAgcSignalFloor
+                && (m_AgcEnvelope > m_NoiseFloor * 1.5f
+                    || m_AgcEnvelope > 0.01f);
+            float maxAgc = Mathf.Min(
+                AudioCaptureManager.kMicAgcGainMax,
+                AudioCaptureManager.kMicTotalGainMax / Mathf.Max(manualGain, 0.01f));
+            float desired;
+            float tau;
+            if (signalPresent)
+            {
+                m_SilenceSeconds = 0.0f;
+                desired = Mathf.Clamp(
+                    kAgcTargetLevel / Mathf.Max(m_AgcEnvelope * manualGain, 1e-6f),
+                    AudioCaptureManager.kMicAgcGainMin, maxAgc);
+                tau = desired < m_AgcGain ? 0.15f : 0.8f;
+            }
+            else
+            {
+                m_SilenceSeconds += dt;
+                if (m_SilenceSeconds < 2.0f)
+                {
+                    return m_AgcGain;
+                }
+                desired = 1.0f;
+                tau = 2.0f;
+            }
+
+            float step = 1.0f - Mathf.Exp(-dt / tau);
+            float logGain = Mathf.Lerp(
+                Mathf.Log(m_AgcGain), Mathf.Log(desired), step);
+            m_AgcGain = Mathf.Clamp(
+                Mathf.Exp(logGain),
+                AudioCaptureManager.kMicAgcGainMin, maxAgc);
+            return m_AgcGain;
+        }
+
+        // Soft saturation above 0.8, asymptoting to 1.0.
+        private static float SoftLimit(float sample)
+        {
+            float magnitude = Mathf.Abs(sample);
+            if (magnitude <= 0.8f)
+            {
+                return sample;
+            }
+            float excess = (magnitude - 0.8f) / 0.2f;
+            float limited = 0.8f + 0.2f * (excess / (1.0f + excess));
+            return sample < 0.0f ? -limited : limited;
         }
 
         // Updates the published mic levels and returns the noise-gate
         // opening factor (0 = closed, 1 = fully open) to apply to this
         // frame's samples.
-        private float UpdateLevelAndGate(float rawPeak, float gain)
+        private float UpdateLevelAndGate(float rawPeak, float gain, bool agcEnabled)
         {
             float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
 
@@ -225,7 +359,20 @@ namespace TiltBrush
             // envelope reaches 1.5x the gate. The factor itself is smoothed
             // (fast open, slower close) so the gate does not chatter or
             // click when the signal hovers around the threshold.
+            // Gate operates on the post-AGC signal. With AGC on, the
+            // threshold adapts to the tracked noise floor amplified by
+            // the total gain (capped), so raising quiet external sound
+            // above the old fixed gate does not also hold the gate open
+            // on room noise between sounds. AGC off: fixed gate, as
+            // before.
             float gate = AudioCaptureManager.MicNoiseGate01;
+            if (agcEnabled)
+            {
+                gate = Mathf.Clamp(
+                    Mathf.Max(gate, m_NoiseFloor * gain * 1.25f),
+                    gate, 0.25f);
+            }
+            AudioCaptureManager.EffectiveGate01 = gate;
             float target = Mathf.Clamp01((m_LevelEnvelope - gate) / (gate * 0.5f));
             float rate = 1.0f - Mathf.Exp(-dt / (target > m_GateFactor ? 0.03f : 0.15f));
             m_GateFactor += (target - m_GateFactor) * rate;

@@ -693,6 +693,7 @@ MonoBehaviour:
   m_HintText: {fileID: 326137992438191712}
   m_AudioSearchHintDelay: 4
   m_SensitivitySliderPrefab: {fileID: 4471627121253417836, guid: 73f56870960b5564e8849fe39bdfd7c2, type: 3}
+  m_TextButtonPrefab: {fileID: 2630224399012238907, guid: 9eaa1a5598b1c00479f068d4b66a422d, type: 3}
   references:
     version: 2
     RefIds: []

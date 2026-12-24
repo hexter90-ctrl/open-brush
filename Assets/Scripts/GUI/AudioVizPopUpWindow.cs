@@ -30,6 +30,7 @@ namespace TiltBrush
         [SerializeField] private Renderer m_HintText;
         [SerializeField] private float m_AudioSearchHintDelay = 2.0f;
         [SerializeField] private GameObject m_SensitivitySliderPrefab;
+        [SerializeField] private GameObject m_TextButtonPrefab;
 
         private bool m_AudioFound;
         private float m_AudioSearchTimer;
@@ -60,6 +61,12 @@ namespace TiltBrush
         private RectTransform m_GateLabel;
         private int m_GaugeLitCount = -1;
 
+        // AGC toggle button beside the gauge (same row as the
+        // "Mic Level" label), showing the live automatic gain.
+        private TextOptionButton m_AgcButton;
+        private string m_LastAgcLabel;
+        private bool? m_LastAgcEnabled;
+
         override public void Init(GameObject rParent, string sText)
         {
             base.Init(rParent, sText);
@@ -74,6 +81,7 @@ namespace TiltBrush
             m_AudioFound = false;
             CreateSensitivitySlider();
             CreateLevelGauge();
+            CreateAgcButton();
         }
 
         private void CreateSensitivitySlider()
@@ -279,7 +287,68 @@ namespace TiltBrush
 
         private static float GateLineX()
         {
-            return -kGaugeWidth * 0.5f + AudioCaptureManager.MicNoiseGate01 * kGaugeWidth;
+            // Effective gate: fixed threshold with AGC off, adaptive
+            // (noise-floor based) threshold with AGC on.
+            return -kGaugeWidth * 0.5f
+                + AudioCaptureManager.EffectiveGate01 * kGaugeWidth;
+        }
+
+        // TextOptionButton toggle, same construction as
+        // PromptAnimationPanel.CreateButton. Sits right of the
+        // "Mic Level" label, above the gauge's right half.
+        private void CreateAgcButton()
+        {
+            if (m_AgcButton != null || m_TextButtonPrefab == null)
+            {
+                return;
+            }
+            GameObject instance = Instantiate(m_TextButtonPrefab, transform);
+            instance.name = "MicAgcToggle";
+            instance.transform.localPosition =
+                new Vector3(0.30f, kGaugeCenterY + 0.055f, kGaugeZ);
+            instance.transform.localRotation = Quaternion.identity;
+            instance.transform.localScale = new Vector3(0.55f, 0.45f, 1f);
+            instance.SetActive(true);
+
+            m_AgcButton = instance.GetComponent<TextOptionButton>();
+            m_AgcButton.m_Command =
+                SketchControlsScript.GlobalCommands.ToggleMicAgc;
+            m_AgcButton.SetCommandParameters(-1);
+            // The widget prefab ships with transparent highlight colors.
+            m_AgcButton.m_ColorSelected = new Color(0.25f, 0.8f, 0.4f, 0.9f);
+            m_AgcButton.m_ColorDeselected = new Color(0f, 0f, 0f, 0f);
+            m_AgcButton.SetDescriptionText(
+                "AGC: quiet external sound is boosted automatically, "
+                + "loud close sound is pulled down. Tap to toggle.");
+            m_LastAgcLabel = null;
+            UpdateAgcButton();
+            // BaseButton captured its base scale / z during Awake, before
+            // we positioned it; re-register so hover scaling uses our
+            // transform.
+            m_AgcButton.RegisterComponent();
+        }
+
+        private void UpdateAgcButton()
+        {
+            if (m_AgcButton == null)
+            {
+                return;
+            }
+            bool enabled = AudioCaptureManager.MicAgcEnabled;
+            string label = enabled
+                ? string.Format(CultureInfo.InvariantCulture,
+                    "AGC {0:0.0}x ON", AudioCaptureManager.CurrentAgcGain)
+                : "AGC OFF";
+            if (label != m_LastAgcLabel)
+            {
+                m_LastAgcLabel = label;
+                m_AgcButton.ButtonLabel = label;
+            }
+            if (m_LastAgcEnabled != enabled)
+            {
+                m_LastAgcEnabled = enabled;
+                m_AgcButton.SetButtonSelected(enabled);
+            }
         }
 
         private void UpdateLevelGauge()
@@ -345,6 +414,7 @@ namespace TiltBrush
             UpdateVisuals();
             FixSensitivitySliderTexts();
             UpdateLevelGauge();
+            UpdateAgcButton();
 
             // Have we locked on to audio yet?
             if (!m_AudioFound)

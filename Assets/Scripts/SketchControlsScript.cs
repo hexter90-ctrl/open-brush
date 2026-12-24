@@ -225,6 +225,8 @@ namespace TiltBrush
             PromptAnimPathRecord = 16008,
             PromptAnimPathMode = 16009,
             PromptAnimPathFace = 16010,
+            // Mic AGC on/off (AudioViz popup toggle).
+            ToggleMicAgc = 17000,
         }
 
         public enum ControlsType
@@ -5058,6 +5060,10 @@ namespace TiltBrush
                     break;
                 case GlobalCommands.PromptAnimPathFace:
                     PromptAnimationPanel.HandlePathFaceCommand();
+                    break;
+                case GlobalCommands.ToggleMicAgc:
+                    AudioCaptureManager.MicAgcEnabled =
+                        !AudioCaptureManager.MicAgcEnabled;
                     break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();

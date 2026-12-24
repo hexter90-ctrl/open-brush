@@ -152,10 +152,62 @@ namespace TiltBrush
         public static float RawLevel01 { get; internal set; }
         public static float CurrentLevel01 { get; internal set; }
 
+        // Automatic gain control for the mic path (performance use: the
+        // Quest mic is voice-focused, so distant venue sound arrives far
+        // quieter than the wearer's own voice and a fixed manual gain
+        // either misses the room or clips on speech). When enabled,
+        // AndroidMicAudioMonitor tracks the raw input level and adapts an
+        // extra gain on top of MicSensitivityGain: up (to
+        // kMicAgcGainMax, with the manual*AGC total capped) while quiet
+        // external sound is present, down below 1x for loud close sound.
+        // The noise gate then operates on the post-AGC signal with an
+        // adaptive threshold derived from the tracked noise floor (see
+        // EffectiveGate01). Default on; toggled from the AudioViz popup.
+        private const string kMicAgcEnabledKey = "Audio_MicAgcEnabled";
+        public const float kMicAgcGainMin = 0.25f;
+        public const float kMicAgcGainMax = 48.0f;
+        // Cap on MicSensitivityGain * AGC gain, so max manual + max AGC
+        // cannot amplify the noise floor without bound.
+        public const float kMicTotalGainMax = 256.0f;
+
+        private static bool s_MicAgcEnabled;
+        private static bool s_MicAgcEnabledLoaded;
+
+        public static bool MicAgcEnabled
+        {
+            get
+            {
+                if (!s_MicAgcEnabledLoaded)
+                {
+                    s_MicAgcEnabled = PlayerPrefs.GetInt(kMicAgcEnabledKey, 1) != 0;
+                    s_MicAgcEnabledLoaded = true;
+                }
+                return s_MicAgcEnabled;
+            }
+            set
+            {
+                s_MicAgcEnabled = value;
+                s_MicAgcEnabledLoaded = true;
+                PlayerPrefs.SetInt(kMicAgcEnabledKey, value ? 1 : 0);
+                PlayerPrefs.Save();
+            }
+        }
+
+        // Live AGC state for the popup gauge: current automatic gain
+        // (1 while AGC is off or capture is stopped) and the gate
+        // threshold actually in use, in the post-gain 0..1 domain. With
+        // AGC on the effective gate rises above MicNoiseGate01 when the
+        // tracked noise floor, amplified by the total gain, would
+        // otherwise hold the gate open on room noise alone.
+        public static float CurrentAgcGain { get; internal set; } = 1.0f;
+        public static float EffectiveGate01 { get; internal set; } = kMicNoiseGateDefault;
+
         internal static void ResetMicLevels()
         {
             RawLevel01 = 0.0f;
             CurrentLevel01 = 0.0f;
+            CurrentAgcGain = 1.0f;
+            EffectiveGate01 = MicNoiseGate01;
         }
 
         [SerializeField] private SystemAudioMonitor m_SystemAudio;
