@@ -498,7 +498,7 @@ MonoBehaviour:
   m_GazeActivateSpeed: 8
   m_InitialSpawnPos: {x: -5.76, y: 15, z: 5.96}
   m_InitialSpawnRotEulers: {x: 4.57, y: -62.94, z: 0}
-  m_WandAttachAngle: 120
+  m_WandAttachAngle: 90
   m_WandAttachYOffset: 0
   m_WandAttachHalfHeight: 1
   m_BeginFixed: 1

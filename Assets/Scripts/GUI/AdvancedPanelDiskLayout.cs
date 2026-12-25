@@ -158,7 +158,11 @@ namespace TiltBrush
                         p.m_WandAttachYOffset = layouts[i].yOffset;
                         p.m_WandAttachYOffset_Target = layouts[i].yOffset;
                         p.m_WandAttachYOffset_Stable = layouts[i].yOffset;
-                        p.m_WandAttachAngle = layouts[i].attachAngle;
+                        // XR Brush 4-face palette: remap legacy 3-face angles.
+                        float savedAngle = layouts[i].attachAngle;
+                        p.m_WandAttachAngle =
+                            savedAngle == 120f ? 90f :
+                            savedAngle == 240f ? 180f : savedAngle;
                     }
                     else
                     {

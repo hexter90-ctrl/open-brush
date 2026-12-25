@@ -614,12 +614,15 @@ namespace TiltBrush
             m_WandPanelsOriginAngle = m_WandPanelsDefaultOriginAngle;
             m_WandPanelsRotationLastFeedbackAngle = 0.0f;
 
-            // Init panes.
-            m_WandPanes = new WandPane[3];
-            for (int i = 0; i < 3; ++i)
+            // Init panes. XR Brush: 4 faces (was 3) so custom panels
+            // (Keijiro/Torus/Prompt/TouchDesigner) get their own face.
+            // Prefab attach angles remapped 120->90, 240->180,
+            // TouchDesigner 180->270 (the new fourth face).
+            m_WandPanes = new WandPane[4];
+            for (int i = 0; i < 4; ++i)
             {
                 m_WandPanes[i] = new WandPane();
-                m_WandPanes[i].angleOffset = i * 120.0f;
+                m_WandPanes[i].angleOffset = i * 90.0f;
                 m_WandPanes[i].orderedPanelList = new List<BasePanel>();
             }
 
