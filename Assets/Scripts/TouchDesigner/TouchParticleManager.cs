@@ -441,7 +441,11 @@ namespace TiltBrush
             {
                 int rowStride = plane.Call<int>("getRowStride");
                 int pixelStride = plane.Call<int>("getPixelStride");
-                IntPtr addr = AndroidJNI.GetDirectBufferAddress(buffer.GetRawObject());
+                IntPtr addr;
+                unsafe
+                {
+                    addr = (IntPtr)AndroidJNI.GetDirectBufferAddress(buffer.GetRawObject());
+                }
                 if (addr == IntPtr.Zero || width <= 0 || height <= 0) return;
                 var row = new byte[width * Math.Max(1, pixelStride)];
                 lock (m_GridLock)
