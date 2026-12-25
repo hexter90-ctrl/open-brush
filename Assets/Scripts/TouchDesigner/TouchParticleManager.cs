@@ -76,6 +76,9 @@ namespace TiltBrush
         private LineRenderer m_GuideRingH;
         private Material m_MatAdditive;
         private Material m_MatNormal;
+        private Texture m_GlowTexture;
+        private readonly Dictionary<string, Texture> m_BrushTextureCache =
+            new Dictionary<string, Texture>();
         private ParticleSystem.Particle[] m_ParticleBuffer;
         private readonly List<Vector3> m_EmitterCenters = new List<Vector3>();
         private bool m_WasMotionActive;
@@ -134,6 +137,7 @@ namespace TiltBrush
             public float Size, Life, Speed, Rise, Spread, Rate;
             public float Gravity, Curl, Vortex, Drag;
             public bool Additive, Stretch;
+            public string BrushTex; // Open Brush brush whose sprite texture to reuse
         }
 
         private static PresetDef Def(TouchFxPreset p)
@@ -143,59 +147,59 @@ namespace TiltBrush
                 case TouchFxPreset.Flame: return new PresetDef {
                     Colors = new[]{ new Color(1f,.45f,.1f), new Color(1f,.8f,.2f), new Color(.9f,.2f,.05f) },
                     Size=.07f, Life=.9f, Speed=.25f, Rise=.9f, Spread=.08f, Rate=170f,
-                    Gravity=.4f, Curl=.5f, Vortex=0f, Drag=1.2f, Additive=true, Stretch=true };
+                    Gravity=.4f, Curl=.5f, Vortex=0f, Drag=1.2f, Additive=true, Stretch=true, BrushTex="Embers" };
                 case TouchFxPreset.Smoke: return new PresetDef {
                     Colors = new[]{ new Color(.75f,.75f,.8f,.5f), new Color(.5f,.5f,.55f,.4f) },
                     Size=.22f, Life=2.8f, Speed=.08f, Rise=.35f, Spread=.14f, Rate=55f,
-                    Gravity=.08f, Curl=.35f, Vortex=0f, Drag=.6f, Additive=false, Stretch=false };
+                    Gravity=.08f, Curl=.35f, Vortex=0f, Drag=.6f, Additive=false, Stretch=false, BrushTex="Smoke" };
                 case TouchFxPreset.Confetti: return new PresetDef {
                     Colors = new[]{ Color.red, Color.yellow, Color.cyan, Color.magenta, Color.green },
                     Size=.045f, Life=1.9f, Speed=.7f, Rise=-.2f, Spread=.3f, Rate=130f,
-                    Gravity=-1.6f, Curl=.25f, Vortex=.3f, Drag=1.4f, Additive=false, Stretch=false };
+                    Gravity=-1.6f, Curl=.25f, Vortex=.3f, Drag=1.4f, Additive=false, Stretch=false, BrushTex="Splatter" };
                 case TouchFxPreset.Starlight: return new PresetDef {
                     Colors = new[]{ new Color(1f,1f,.85f), new Color(.7f,.85f,1f), Color.white },
                     Size=.035f, Life=1.6f, Speed=.12f, Rise=.05f, Spread=.22f, Rate=110f,
-                    Gravity=0f, Curl=.3f, Vortex=.15f, Drag=.8f, Additive=true, Stretch=false };
+                    Gravity=0f, Curl=.3f, Vortex=.15f, Drag=.8f, Additive=true, Stretch=false, BrushTex="Stars" };
                 case TouchFxPreset.Droplet: return new PresetDef {
                     Colors = new[]{ new Color(.3f,.65f,1f), new Color(.6f,.85f,1f) },
                     Size=.04f, Life=1.2f, Speed=.35f, Rise=-.4f, Spread=.16f, Rate=140f,
-                    Gravity=-2.6f, Curl=.1f, Vortex=0f, Drag=.3f, Additive=true, Stretch=true };
+                    Gravity=-2.6f, Curl=.1f, Vortex=0f, Drag=.3f, Additive=true, Stretch=true, BrushTex="Bubbles" };
                 case TouchFxPreset.Spark: return new PresetDef {
                     Colors = new[]{ new Color(1f,.85f,.4f), new Color(1f,.55f,.15f), Color.white },
                     Size=.03f, Life=.7f, Speed=1.1f, Rise=.3f, Spread=.5f, Rate=190f,
-                    Gravity=-2.2f, Curl=.15f, Vortex=0f, Drag=1.8f, Additive=true, Stretch=true };
+                    Gravity=-2.2f, Curl=.15f, Vortex=0f, Drag=1.8f, Additive=true, Stretch=true, BrushTex="Embers" };
                 case TouchFxPreset.Mist: return new PresetDef {
                     Colors = new[]{ new Color(.8f,.88f,1f,.32f), new Color(.65f,.75f,.95f,.26f) },
                     Size=.34f, Life=3.4f, Speed=.05f, Rise=.1f, Spread=.2f, Rate=38f,
-                    Gravity=.02f, Curl=.45f, Vortex=.1f, Drag=.5f, Additive=false, Stretch=false };
+                    Gravity=.02f, Curl=.45f, Vortex=.1f, Drag=.5f, Additive=false, Stretch=false, BrushTex="Smoke" };
                 case TouchFxPreset.Aurora: return new PresetDef {
                     Colors = new[]{ new Color(.3f,1f,.65f), new Color(.35f,.7f,1f), new Color(.75f,.45f,1f) },
                     Size=.16f, Life=2.6f, Speed=.1f, Rise=.45f, Spread=.18f, Rate=80f,
-                    Gravity=.12f, Curl=.8f, Vortex=.25f, Drag=.7f, Additive=true, Stretch=false };
+                    Gravity=.12f, Curl=.8f, Vortex=.25f, Drag=.7f, Additive=true, Stretch=false, BrushTex="Plasma" };
                 case TouchFxPreset.Vortex: return new PresetDef {
                     Colors = new[]{ new Color(.55f,.85f,1f), new Color(.85f,.6f,1f), Color.white },
                     Size=.05f, Life=2.0f, Speed=.2f, Rise=.25f, Spread=.12f, Rate=150f,
-                    Gravity=.1f, Curl=.4f, Vortex=2.6f, Drag=.9f, Additive=true, Stretch=true };
+                    Gravity=.1f, Curl=.4f, Vortex=2.6f, Drag=.9f, Additive=true, Stretch=true, BrushTex="ChromaticWave" };
                 case TouchFxPreset.Snow: return new PresetDef {
                     Colors = new[]{ Color.white, new Color(.85f,.92f,1f), new Color(.7f,.82f,1f) },
                     Size=.055f, Life=3.2f, Speed=.12f, Rise=-.05f, Spread=.25f, Rate=130f,
-                    Gravity=-.55f, Curl=.55f, Vortex=.08f, Drag=1.7f, Additive=false, Stretch=false };
+                    Gravity=-.55f, Curl=.55f, Vortex=.08f, Drag=1.7f, Additive=false, Stretch=false, BrushTex="Snow" };
                 case TouchFxPreset.IceCrystal: return new PresetDef {
                     Colors = new[]{ new Color(.65f,.95f,1f), Color.white, new Color(.4f,.75f,1f) },
                     Size=.045f, Life=1.9f, Speed=.3f, Rise=.15f, Spread=.18f, Rate=140f,
-                    Gravity=-.8f, Curl=.2f, Vortex=.45f, Drag=1.1f, Additive=true, Stretch=false };
+                    Gravity=-.8f, Curl=.2f, Vortex=.45f, Drag=1.1f, Additive=true, Stretch=false, BrushTex="Snow" };
                 case TouchFxPreset.Frost: return new PresetDef {
                     Colors = new[]{ new Color(.85f,.95f,1f,.5f), new Color(.65f,.85f,1f,.4f) },
                     Size=.2f, Life=3.0f, Speed=.06f, Rise=.04f, Spread=.2f, Rate=55f,
-                    Gravity=-.05f, Curl=.65f, Vortex=.12f, Drag=.6f, Additive=true, Stretch=false };
+                    Gravity=-.05f, Curl=.65f, Vortex=.12f, Drag=.6f, Additive=true, Stretch=false, BrushTex="Snow" };
                 case TouchFxPreset.IceSpark: return new PresetDef {
                     Colors = new[]{ Color.white, new Color(.6f,.92f,1f), new Color(.35f,.7f,1f) },
                     Size=.03f, Life=.85f, Speed=1.25f, Rise=.25f, Spread=.5f, Rate=200f,
-                    Gravity=-1.9f, Curl=.12f, Vortex=0f, Drag=1.7f, Additive=true, Stretch=true };
+                    Gravity=-1.9f, Curl=.12f, Vortex=0f, Drag=1.7f, Additive=true, Stretch=true, BrushTex="Electricity" };
                 default: return new PresetDef {
                     Colors = new[]{ new Color(.75f,1f,.45f), new Color(1f,.95f,.55f) },
                     Size=.045f, Life=2.4f, Speed=.16f, Rise=.12f, Spread=.2f, Rate=90f,
-                    Gravity=0f, Curl=.55f, Vortex=.1f, Drag=.8f, Additive=true, Stretch=false };
+                    Gravity=0f, Curl=.55f, Vortex=.1f, Drag=.8f, Additive=true, Stretch=false, BrushTex="Light" };
             }
         }
 
@@ -240,6 +244,7 @@ namespace TiltBrush
                 ?? Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default");
             Shader normal = Shader.Find("Legacy Shaders/Particles/Alpha Blended")
                 ?? Shader.Find("Sprites/Default");
+            m_GlowTexture = tex;
             m_MatAdditive = new Material(additive) { mainTexture = tex };
             m_MatNormal = new Material(normal) { mainTexture = tex };
             if (m_MatAdditive.HasProperty("_TintColor"))
@@ -287,6 +292,44 @@ namespace TiltBrush
                 renderer.velocityScale = 0.35f; // trail-like streaks
                 renderer.lengthScale = 1.6f;
             }
+            // Reuse Open Brush's own particle-brush sprite textures
+            // (Stars/Embers/Bubbles/Snow/...; Apache-2.0 project assets,
+            // already in the app -- no download, no extra license).
+            Texture brushTex = GetBrushTexture(def.BrushTex);
+            Texture use = brushTex != null ? brushTex : m_GlowTexture;
+            m_MatAdditive.mainTexture = use;
+            m_MatNormal.mainTexture = use;
+        }
+
+        private Texture GetBrushTexture(string durableName)
+        {
+            if (string.IsNullOrEmpty(durableName)) return null;
+            if (m_BrushTextureCache.TryGetValue(durableName, out Texture cached))
+                return cached;
+            Texture found = null;
+            try
+            {
+                if (BrushCatalog.m_Instance != null && BrushCatalog.m_Instance.AllBrushes != null)
+                {
+                    foreach (var brush in BrushCatalog.m_Instance.AllBrushes)
+                    {
+                        if (brush == null || brush.DurableName != durableName) continue;
+                        Material mat = brush.Material;
+                        if (mat != null)
+                        {
+                            found = mat.mainTexture;
+                            if (found == null && mat.HasProperty("_MainTex"))
+                                found = mat.GetTexture("_MainTex");
+                            if (found == null && mat.HasProperty("_BaseMap"))
+                                found = mat.GetTexture("_BaseMap");
+                        }
+                        break;
+                    }
+                }
+            }
+            catch { found = null; }
+            m_BrushTextureCache[durableName] = found;
+            return found;
         }
 
         // TD-style operators applied per frame to live particles:
