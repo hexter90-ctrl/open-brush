@@ -55,26 +55,27 @@ namespace TiltBrush
             m_OnButton = CreateButton(parent, "OFF", "파티클 켜기/끄기 (드로잉 병행 가능)",
                 SketchControlsScript.GlobalCommands.TouchFxToggle, -1, new Vector3(0f, 0.66f, z), wide);
 
+            var presetScale = new Vector3(0.85f, 0.58f, 1f);
             for (int i = 0; i < TouchParticleManager.PresetLabels.Length; i++)
             {
                 float x = (i % 2 == 0) ? -0.43f : 0.43f;
-                float y = 0.50f - (i / 2) * 0.15f;
+                float y = 0.52f - (i / 2) * 0.115f;
                 m_PresetButtons.Add(CreateButton(parent, TouchParticleManager.PresetLabels[i],
-                    "파티클 소스 선택", SketchControlsScript.GlobalCommands.TouchFxPreset, i,
-                    new Vector3(x, y, z), half));
+                    "파티클 프리셋 선택", SketchControlsScript.GlobalCommands.TouchFxPreset, i,
+                    new Vector3(x, y, z), presetScale));
             }
             for (int i = 0; i < 3; i++)
             {
                 m_ModeButtons.Add(CreateButton(parent, TouchParticleManager.ModeLabels[i],
                     "반응 모드", SketchControlsScript.GlobalCommands.TouchFxMode, i,
-                    new Vector3(-0.57f + i * 0.57f, 0.02f, z), third));
+                    new Vector3(-0.57f + i * 0.57f, -0.08f, z), third));
                 m_TargetButtons.Add(CreateButton(parent, TouchParticleManager.TargetLabels[i],
                     "이미터 대상", SketchControlsScript.GlobalCommands.TouchFxTarget, i,
-                    new Vector3(-0.57f + i * 0.57f, -0.13f, z), third));
+                    new Vector3(-0.57f + i * 0.57f, -0.22f, z), third));
             }
-            BuildSlider(parent, new Vector3(0f, -0.30f, -0.04f), "Amount 양",
+            BuildSlider(parent, new Vector3(0f, -0.36f, -0.04f), "Amount 양",
                 0.1f, 3f, 1f, v => TouchParticleManager.Instance.SetRateScale(v.z));
-            BuildSlider(parent, new Vector3(0f, -0.45f, -0.04f), "Size 크기",
+            BuildSlider(parent, new Vector3(0f, -0.49f, -0.04f), "Size 크기",
                 0.3f, 3f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z));
             m_PcaButton = CreateButton(parent, "PCA 인물카메라 켜기", "패스스루 카메라 권한/프레임 확인",
                 SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1, new Vector3(0f, -0.58f, z), wide);

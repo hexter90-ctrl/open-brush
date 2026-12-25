@@ -27,12 +27,13 @@ namespace TiltBrush
 {
     public enum TouchFxMode { Audio = 0, Follow = 1, Both = 2 }
     public enum TouchFxTarget { Hands = 0, Person = 1, All = 2 }
-    public enum TouchFxPreset { Firefly = 0, Flame = 1, Smoke = 2, Confetti = 3, Starlight = 4, Droplet = 5 }
+    public enum TouchFxPreset { Firefly = 0, Flame = 1, Smoke = 2, Confetti = 3, Starlight = 4, Droplet = 5, Spark = 6, Mist = 7, Aurora = 8, Vortex = 9 }
 
     public class TouchParticleManager : MonoBehaviour
     {
         public static readonly string[] PresetLabels =
-            { "Firefly 반딧불이", "Flame 불꽃", "Smoke 연기", "Confetti 컨페티", "Starlight 별빛", "Droplet 물방울" };
+            { "Firefly 반딧불이", "Flame 불꽃", "Smoke 연기", "Confetti 컨페티", "Starlight 별빛",
+              "Droplet 물방울", "Spark 스파크", "Mist 안개", "Aurora 오로라", "Vortex 소용돌이" };
         public static readonly string[] ModeLabels =
             { "Sound 소리반응", "Follow 움직임", "Both 둘다" };
         public static readonly string[] TargetLabels =
@@ -72,6 +73,12 @@ namespace TiltBrush
         private readonly bool[] m_PrevValid = new bool[4];
         private LineRenderer m_GuideRingV;
         private LineRenderer m_GuideRingH;
+        private Material m_MatAdditive;
+        private Material m_MatNormal;
+        private ParticleSystem.Particle[] m_ParticleBuffer;
+        private readonly List<Vector3> m_EmitterCenters = new List<Vector3>();
+        private bool m_WasMotionActive;
+        private float m_PrevAudio;
 
         // PCA motion grid (written by camera thread, read on main thread).
         private const int GridW = 64;
@@ -103,9 +110,14 @@ namespace TiltBrush
         private XRHandSubsystem m_Hands;
         private readonly List<XRHandSubsystem> m_HandList = new List<XRHandSubsystem>();
 
+        // TD-style operator parameters per preset: emission + curl-noise
+        // flow + vortex + gravity + drag + additive glow + stretch trails.
         private struct PresetDef
         {
-            public Color[] Colors; public float Size, Life, Speed, Rise, Spread, Rate;
+            public Color[] Colors;
+            public float Size, Life, Speed, Rise, Spread, Rate;
+            public float Gravity, Curl, Vortex, Drag;
+            public bool Additive, Stretch;
         }
 
         private static PresetDef Def(TouchFxPreset p)
@@ -114,22 +126,44 @@ namespace TiltBrush
             {
                 case TouchFxPreset.Flame: return new PresetDef {
                     Colors = new[]{ new Color(1f,.45f,.1f), new Color(1f,.8f,.2f), new Color(.9f,.2f,.05f) },
-                    Size=.05f, Life=.9f, Speed=.25f, Rise=.9f, Spread=.08f, Rate=140f };
+                    Size=.07f, Life=.9f, Speed=.25f, Rise=.9f, Spread=.08f, Rate=170f,
+                    Gravity=.4f, Curl=.5f, Vortex=0f, Drag=1.2f, Additive=true, Stretch=true };
                 case TouchFxPreset.Smoke: return new PresetDef {
-                    Colors = new[]{ new Color(.75f,.75f,.8f,.55f), new Color(.5f,.5f,.55f,.45f) },
-                    Size=.16f, Life=2.6f, Speed=.08f, Rise=.35f, Spread=.14f, Rate=45f };
+                    Colors = new[]{ new Color(.75f,.75f,.8f,.5f), new Color(.5f,.5f,.55f,.4f) },
+                    Size=.22f, Life=2.8f, Speed=.08f, Rise=.35f, Spread=.14f, Rate=55f,
+                    Gravity=.08f, Curl=.35f, Vortex=0f, Drag=.6f, Additive=false, Stretch=false };
                 case TouchFxPreset.Confetti: return new PresetDef {
                     Colors = new[]{ Color.red, Color.yellow, Color.cyan, Color.magenta, Color.green },
-                    Size=.035f, Life=1.8f, Speed=.7f, Rise=-.55f, Spread=.3f, Rate=110f };
+                    Size=.045f, Life=1.9f, Speed=.7f, Rise=-.2f, Spread=.3f, Rate=130f,
+                    Gravity=-1.6f, Curl=.25f, Vortex=.3f, Drag=1.4f, Additive=false, Stretch=false };
                 case TouchFxPreset.Starlight: return new PresetDef {
                     Colors = new[]{ new Color(1f,1f,.85f), new Color(.7f,.85f,1f), Color.white },
-                    Size=.025f, Life=1.4f, Speed=.12f, Rise=.05f, Spread=.22f, Rate=90f };
+                    Size=.035f, Life=1.6f, Speed=.12f, Rise=.05f, Spread=.22f, Rate=110f,
+                    Gravity=0f, Curl=.3f, Vortex=.15f, Drag=.8f, Additive=true, Stretch=false };
                 case TouchFxPreset.Droplet: return new PresetDef {
                     Colors = new[]{ new Color(.3f,.65f,1f), new Color(.6f,.85f,1f) },
-                    Size=.03f, Life=1.2f, Speed=.35f, Rise=-.9f, Spread=.16f, Rate=120f };
+                    Size=.04f, Life=1.2f, Speed=.35f, Rise=-.4f, Spread=.16f, Rate=140f,
+                    Gravity=-2.6f, Curl=.1f, Vortex=0f, Drag=.3f, Additive=true, Stretch=true };
+                case TouchFxPreset.Spark: return new PresetDef {
+                    Colors = new[]{ new Color(1f,.85f,.4f), new Color(1f,.55f,.15f), Color.white },
+                    Size=.03f, Life=.7f, Speed=1.1f, Rise=.3f, Spread=.5f, Rate=190f,
+                    Gravity=-2.2f, Curl=.15f, Vortex=0f, Drag=1.8f, Additive=true, Stretch=true };
+                case TouchFxPreset.Mist: return new PresetDef {
+                    Colors = new[]{ new Color(.8f,.88f,1f,.32f), new Color(.65f,.75f,.95f,.26f) },
+                    Size=.34f, Life=3.4f, Speed=.05f, Rise=.1f, Spread=.2f, Rate=38f,
+                    Gravity=.02f, Curl=.45f, Vortex=.1f, Drag=.5f, Additive=false, Stretch=false };
+                case TouchFxPreset.Aurora: return new PresetDef {
+                    Colors = new[]{ new Color(.3f,1f,.65f), new Color(.35f,.7f,1f), new Color(.75f,.45f,1f) },
+                    Size=.16f, Life=2.6f, Speed=.1f, Rise=.45f, Spread=.18f, Rate=80f,
+                    Gravity=.12f, Curl=.8f, Vortex=.25f, Drag=.7f, Additive=true, Stretch=false };
+                case TouchFxPreset.Vortex: return new PresetDef {
+                    Colors = new[]{ new Color(.55f,.85f,1f), new Color(.85f,.6f,1f), Color.white },
+                    Size=.05f, Life=2.0f, Speed=.2f, Rise=.25f, Spread=.12f, Rate=150f,
+                    Gravity=.1f, Curl=.4f, Vortex=2.6f, Drag=.9f, Additive=true, Stretch=true };
                 default: return new PresetDef {
                     Colors = new[]{ new Color(.75f,1f,.45f), new Color(1f,.95f,.55f) },
-                    Size=.032f, Life=2.2f, Speed=.16f, Rise=.12f, Spread=.2f, Rate=70f };
+                    Size=.045f, Life=2.4f, Speed=.16f, Rise=.12f, Spread=.2f, Rate=90f,
+                    Gravity=0f, Curl=.55f, Vortex=.1f, Drag=.8f, Additive=true, Stretch=false };
             }
         }
 
@@ -148,7 +182,7 @@ namespace TiltBrush
             var main = m_Ps.main;
             main.loop = true;
             main.playOnAwake = false;
-            main.maxParticles = 8000;
+            main.maxParticles = 6000; // Quest budget, drawing in parallel
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             main.startLifetime = 2f;
             main.startSpeed = 0f;
@@ -157,20 +191,136 @@ namespace TiltBrush
             emission.enabled = false; // manual Emit only
             var shape = m_Ps.shape;
             shape.enabled = false;
+
+            // Soft round glow sprite generated in code (no external asset,
+            // no license issue): radial falloff instead of square chunks.
+            var tex = new Texture2D(64, 64, TextureFormat.RGBA32, false);
+            for (int y = 0; y < 64; y++)
+            for (int x = 0; x < 64; x++)
+            {
+                float dx = (x - 31.5f) / 31.5f, dy = (y - 31.5f) / 31.5f;
+                float d = Mathf.Clamp01(1f - Mathf.Sqrt(dx * dx + dy * dy));
+                float a = Mathf.Pow(d, 2.2f);
+                tex.SetPixel(x, y, new Color(1f, 1f, 1f, a));
+            }
+            tex.Apply();
+            Shader additive = Shader.Find("Legacy Shaders/Particles/Additive")
+                ?? Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default");
+            Shader normal = Shader.Find("Legacy Shaders/Particles/Alpha Blended")
+                ?? Shader.Find("Sprites/Default");
+            m_MatAdditive = new Material(additive) { mainTexture = tex };
+            m_MatNormal = new Material(normal) { mainTexture = tex };
+            if (m_MatAdditive.HasProperty("_TintColor"))
+                m_MatAdditive.SetColor("_TintColor", new Color(.5f, .5f, .5f, .5f));
+
             var renderer = go.GetComponent<ParticleSystemRenderer>();
             renderer.renderMode = ParticleSystemRenderMode.Billboard;
-            Shader shader = Shader.Find("Particles/Standard Unlit")
-                ?? Shader.Find("Legacy Shaders/Particles/Additive")
-                ?? Shader.Find("Sprites/Default");
-            if (shader != null)
-            {
-                var mat = new Material(shader);
-                if (mat.HasProperty("_Color")) mat.SetColor("_Color", Color.white);
-                renderer.material = mat;
-            }
+            renderer.material = m_MatAdditive;
+            renderer.sortingOrder = 10;
+
+            // Alpha + size decay over lifetime (fade in/out, shrink).
+            var col = m_Ps.colorOverLifetime;
+            col.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[]{ new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                new[]{ new GradientAlphaKey(0f, 0f), new GradientAlphaKey(1f, 0.18f),
+                       new GradientAlphaKey(0.85f, 0.6f), new GradientAlphaKey(0f, 1f) });
+            col.color = new ParticleSystem.MinMaxGradient(grad);
+            var sol = m_Ps.sizeOverLifetime;
+            sol.enabled = true;
+            sol.size = new ParticleSystem.MinMaxCurve(1f,
+                new AnimationCurve(
+                    new Keyframe(0f, 0.55f), new Keyframe(0.25f, 1f),
+                    new Keyframe(0.7f, 0.9f), new Keyframe(1f, 0.25f)));
+
+            m_ParticleBuffer = new ParticleSystem.Particle[6000];
             m_Ps.Play();
+            ApplyPresetVisuals();
             m_GuideRingV = BuildGuideRing("TouchFxGuideV");
             m_GuideRingH = BuildGuideRing("TouchFxGuideH");
+        }
+
+        private void ApplyPresetVisuals()
+        {
+            if (m_Ps == null) return;
+            var def = Def(Preset);
+            var renderer = m_Ps.GetComponent<ParticleSystemRenderer>();
+            renderer.material = def.Additive ? m_MatAdditive : m_MatNormal;
+            renderer.renderMode = def.Stretch
+                ? ParticleSystemRenderMode.Stretch
+                : ParticleSystemRenderMode.Billboard;
+            if (def.Stretch)
+            {
+                renderer.velocityScale = 0.35f; // trail-like streaks
+                renderer.lengthScale = 1.6f;
+            }
+        }
+
+        // TD-style operators applied per frame to live particles:
+        // curl-noise flow, vortex around nearest emitter, gravity, drag.
+        private void ApplyOperators(float dt)
+        {
+            var def = Def(Preset);
+            if (def.Curl <= 0f && def.Vortex <= 0f && def.Gravity == 0f && def.Drag <= 0f)
+                return;
+            int count = m_Ps.GetParticles(m_ParticleBuffer);
+            float t = Time.time;
+            float dragFactor = Mathf.Exp(-def.Drag * dt);
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 pos = m_ParticleBuffer[i].position;
+                Vector3 vel = m_ParticleBuffer[i].velocity;
+                if (def.Curl > 0f)
+                {
+                    // Divergence-free-ish trig field (cheap curl approx).
+                    var flow = new Vector3(
+                        Mathf.Sin(pos.y * 3.1f + t * 0.9f) + Mathf.Cos(pos.z * 2.3f - t * 0.7f),
+                        Mathf.Sin(pos.z * 2.7f + t * 0.8f) + Mathf.Cos(pos.x * 3.3f + t * 0.6f),
+                        Mathf.Sin(pos.x * 2.9f - t * 0.75f) + Mathf.Cos(pos.y * 2.5f + t * 0.85f));
+                    vel += flow * (def.Curl * 0.35f * dt);
+                }
+                if (def.Vortex > 0f && m_EmitterCenters.Count > 0)
+                {
+                    Vector3 center = m_EmitterCenters[0];
+                    float best = float.MaxValue;
+                    foreach (var c in m_EmitterCenters)
+                    {
+                        float d = (pos - c).sqrMagnitude;
+                        if (d < best) { best = d; center = c; }
+                    }
+                    Vector3 radial = pos - center; radial.y = 0f;
+                    if (radial.sqrMagnitude > 0.0004f)
+                    {
+                        Vector3 tangent = Vector3.Cross(Vector3.up, radial.normalized);
+                        vel += tangent * (def.Vortex * 0.55f * dt);
+                        vel += -radial.normalized * (def.Vortex * 0.12f * dt);
+                    }
+                }
+                vel.y += def.Gravity * dt;
+                vel *= dragFactor;
+                m_ParticleBuffer[i].velocity = vel;
+            }
+            m_Ps.SetParticles(m_ParticleBuffer, count);
+        }
+
+        private void Burst(Vector3 center, int count, float power)
+        {
+            var def = Def(Preset);
+            for (int i = 0; i < count; i++)
+            {
+                var ep = new ParticleSystem.EmitParams
+                {
+                    position = center + UnityEngine.Random.insideUnitSphere * 0.08f,
+                    velocity = UnityEngine.Random.insideUnitSphere * power
+                        + Vector3.up * def.Rise * 0.5f,
+                    startLifetime = def.Life * UnityEngine.Random.Range(0.7f, 1.4f),
+                    startSize = def.Size * SizeScale * 1.4f
+                        * UnityEngine.Random.Range(0.7f, 1.5f),
+                    startColor = def.Colors[UnityEngine.Random.Range(0, def.Colors.Length)],
+                };
+                m_Ps.Emit(ep, 1);
+            }
         }
 
         private LineRenderer BuildGuideRing(string name)
@@ -225,7 +375,13 @@ namespace TiltBrush
             }
             StateChanged?.Invoke();
         }
-        public void SetPreset(TouchFxPreset p) { Preset = p; StateChanged?.Invoke(); }
+        public void SetPreset(TouchFxPreset p)
+        {
+            Preset = p;
+            ApplyPresetVisuals();
+            if (IsOn) foreach (var c in m_EmitterCenters) Burst(c, 60, 0.7f);
+            StateChanged?.Invoke();
+        }
         public void SetRateScale(float v) { RateScale = Mathf.Clamp(v, 0.1f, 3f); }
         public void SetSizeScale(float v) { SizeScale = Mathf.Clamp(v, 0.3f, 3f); }
 
@@ -546,6 +702,7 @@ namespace TiltBrush
             float audio = Mathf.Clamp01(AudioCaptureManager.CurrentLevel01);
             var def = Def(Preset);
 
+            m_EmitterCenters.Clear();
             // (pos, speed, ring, accumIndex, rateMul, sizeMul)
             var emitters = new List<(Vector3, float, float, int, float, float)>();
             if (Target != TouchFxTarget.Person)
@@ -566,6 +723,7 @@ namespace TiltBrush
                         ? Vector3.Distance(pos, m_PrevPos[side]) / dt : 0f;
                     m_PrevPos[side] = pos; m_PrevValid[side] = true;
                     emitters.Add((pos, speed, 0.03f, side, 1f, 1f));
+                    m_EmitterCenters.Add(pos);
                 }
             }
             if (Target != TouchFxTarget.Hands)
@@ -580,6 +738,9 @@ namespace TiltBrush
                     Vector3 center = cam.transform.position + fwd * 1.5f;
                     center.y = Mathf.Max(0.4f, cam.transform.position.y - 0.3f);
                     bool motionActive = PcaFramesFlowing && m_MotionCells.Count >= 6;
+                    m_EmitterCenters.Add(center);
+                    if (motionActive && !m_WasMotionActive) Burst(center, 220, 1.0f);
+                    m_WasMotionActive = motionActive;
                     UpdateGuideRing(center, right, fwd, motionActive);
                     if (motionActive)
                     {
@@ -627,6 +788,11 @@ namespace TiltBrush
                     EmitOne(e.Item1 + offset, def, sizeBoost, follow);
                 }
             }
+            // Beat burst: sharp audio level jump (read-only level).
+            if (Mode != TouchFxMode.Follow && audio > 0.55f && audio - m_PrevAudio > 0.3f)
+                foreach (var c in m_EmitterCenters) Burst(c, 90, 0.9f);
+            m_PrevAudio = audio;
+            ApplyOperators(dt);
         }
 
         private void EmitOne(Vector3 pos, PresetDef def, float sizeBoost, float follow)
