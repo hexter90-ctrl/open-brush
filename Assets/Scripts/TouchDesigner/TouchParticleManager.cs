@@ -88,11 +88,17 @@ namespace TiltBrush
         private readonly float[] m_Background = new float[GridW * GridH];
         private bool m_BackgroundInit;
         private readonly List<Vector2> m_MotionCells = new List<Vector2>();
+        // Connected-component blobs of motion: several people in frame
+        // each form a blob and get an equal share of particles. This is
+        // NOT instance segmentation -- people who overlap/touch merge
+        // into one blob, and a still person fades into the background.
+        private readonly List<List<Vector2>> m_MotionBlobs = new List<List<Vector2>>();
         private float m_LastMotionProcess;
         private int m_FrameCount;
         private long m_LastFrameTicks;
         private volatile string m_PendingPcaStatus;
         public int MotionCellCount => m_MotionCells.Count;
+        public int MotionBlobCount => m_MotionBlobs.Count;
         public int FrameCount => m_FrameCount;
         public bool PcaFramesFlowing =>
             m_LastFrameTicks != 0 &&
@@ -434,6 +440,7 @@ namespace TiltBrush
 #endif
             m_LastFrameTicks = 0;
             m_MotionCells.Clear();
+            m_MotionBlobs.Clear();
             m_BackgroundInit = false;
         }
 
@@ -626,7 +633,7 @@ namespace TiltBrush
         // Main thread, ~15 Hz: background model + motion cells.
         private void ProcessMotion()
         {
-            if (!PcaFramesFlowing) { m_MotionCells.Clear(); return; }
+            if (!PcaFramesFlowing) { m_MotionCells.Clear(); m_MotionBlobs.Clear(); return; }
             if (Time.time - m_LastMotionProcess < 0.066f) return;
             m_LastMotionProcess = Time.time;
             byte[] snapshot;
@@ -638,29 +645,53 @@ namespace TiltBrush
                 return;
             }
             m_MotionCells.Clear();
+            m_MotionBlobs.Clear();
             int motion = 0;
             for (int i = 0; i < snapshot.Length; i++)
             {
                 float diff = Mathf.Abs(snapshot[i] - m_Background[i]);
                 if (diff > 28f) motion++;
             }
-            // Whole frame changing = headset moving, not a person.
+            // Whole frame changing = headset moving, not people.
             bool cameraMoving = motion > snapshot.Length * 0.6f;
-            for (int gy = 0; gy < GridH; gy++)
+            var mask = new bool[snapshot.Length];
+            for (int i = 0; i < snapshot.Length; i++)
             {
-                for (int gx = 0; gx < GridW; gx++)
+                float diff = Mathf.Abs(snapshot[i] - m_Background[i]);
+                mask[i] = !cameraMoving && diff > 28f;
+                float alpha = cameraMoving ? 0.2f : (diff > 28f ? 0.004f : 0.03f);
+                m_Background[i] += (snapshot[i] - m_Background[i]) * alpha;
+            }
+            // Connected components (4-neighbour BFS) = one blob per
+            // separated moving person/object, up to a sane cap.
+            var visited = new bool[snapshot.Length];
+            var queue = new Queue<int>();
+            for (int start = 0; start < snapshot.Length; start++)
+            {
+                if (!mask[start] || visited[start]) continue;
+                var blob = new List<Vector2>();
+                queue.Clear();
+                queue.Enqueue(start);
+                visited[start] = true;
+                while (queue.Count > 0)
                 {
-                    int i = gy * GridW + gx;
-                    float diff = Mathf.Abs(snapshot[i] - m_Background[i]);
-                    if (!cameraMoving && diff > 28f && (gx + gy) % 2 == 0)
+                    int i = queue.Dequeue();
+                    int gx = i % GridW, gy = i / GridW;
+                    if ((gx + gy) % 2 == 0)
                     {
-                        m_MotionCells.Add(new Vector2(
+                        var cell = new Vector2(
                             gx / (float)(GridW - 1) * 2f - 1f,
-                            gy / (float)(GridH - 1) * 2f - 1f));
+                            gy / (float)(GridH - 1) * 2f - 1f);
+                        blob.Add(cell);
+                        m_MotionCells.Add(cell);
                     }
-                    float alpha = cameraMoving ? 0.2f : (diff > 28f ? 0.004f : 0.03f);
-                    m_Background[i] += (snapshot[i] - m_Background[i]) * alpha;
+                    if (gx > 0 && mask[i - 1] && !visited[i - 1]) { visited[i - 1] = true; queue.Enqueue(i - 1); }
+                    if (gx < GridW - 1 && mask[i + 1] && !visited[i + 1]) { visited[i + 1] = true; queue.Enqueue(i + 1); }
+                    if (gy > 0 && mask[i - GridW] && !visited[i - GridW]) { visited[i - GridW] = true; queue.Enqueue(i - GridW); }
+                    if (gy < GridH - 1 && mask[i + GridW] && !visited[i + GridW]) { visited[i + GridW] = true; queue.Enqueue(i + GridW); }
                 }
+                if (blob.Count >= 4 && m_MotionBlobs.Count < 8)
+                    m_MotionBlobs.Add(blob);
             }
         }
 
@@ -827,7 +858,18 @@ namespace TiltBrush
             float sizeBoost = (Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.5f) * 1.5f;
             for (int i = 0; i < count; i++)
             {
-                Vector2 cell = m_MotionCells[UnityEngine.Random.Range(0, m_MotionCells.Count)];
+                // Equal share per blob so one big/close person does not
+                // starve the others.
+                Vector2 cell;
+                if (m_MotionBlobs.Count > 0)
+                {
+                    var blob = m_MotionBlobs[UnityEngine.Random.Range(0, m_MotionBlobs.Count)];
+                    cell = blob[UnityEngine.Random.Range(0, blob.Count)];
+                }
+                else
+                {
+                    cell = m_MotionCells[UnityEngine.Random.Range(0, m_MotionCells.Count)];
+                }
                 Vector3 pos = center
                     + right * (cell.x * 0.85f + UnityEngine.Random.Range(-0.03f, 0.03f))
                     + Vector3.up * (-cell.y * 0.65f + UnityEngine.Random.Range(-0.03f, 0.03f));
