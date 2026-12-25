@@ -228,6 +228,12 @@ namespace TiltBrush
             // Mic AGC on/off (AudioViz popup toggle).
             ToggleMicAgc = 17000,
             ToggleMicVenueMode = 17001,
+            // TouchDesigner particles. Preset/Mode/Target: iParam1 = index.
+            TouchFxToggle = 18000,
+            TouchFxPreset = 18001,
+            TouchFxMode = 18002,
+            TouchFxTarget = 18003,
+            TouchFxPcaProbe = 18004,
         }
 
         public enum ControlsType
@@ -5069,6 +5075,22 @@ namespace TiltBrush
                 case GlobalCommands.ToggleMicVenueMode:
                     AudioCaptureManager.MicVenueModeEnabled =
                         !AudioCaptureManager.MicVenueModeEnabled;
+                    break;
+                case GlobalCommands.TouchFxToggle:
+                    TouchParticleManager.Instance.SetOn(
+                        !TouchParticleManager.Instance.IsOn);
+                    break;
+                case GlobalCommands.TouchFxPreset:
+                    TouchParticleManager.Instance.SetPreset((TouchFxPreset)iParam1);
+                    break;
+                case GlobalCommands.TouchFxMode:
+                    TouchParticleManager.Instance.SetMode((TouchFxMode)iParam1);
+                    break;
+                case GlobalCommands.TouchFxTarget:
+                    TouchParticleManager.Instance.SetTarget((TouchFxTarget)iParam1);
+                    break;
+                case GlobalCommands.TouchFxPcaProbe:
+                    TouchParticleManager.Instance.ProbePca(requestPermission: true);
                     break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();

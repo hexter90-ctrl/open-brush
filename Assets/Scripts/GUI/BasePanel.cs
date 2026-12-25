@@ -120,6 +120,7 @@ namespace TiltBrush
             KeijiroBrush = 20400,
             PromptAnimation = 20500,
             TorusBrush = 20700,
+            TouchDesigner = 20800,
         }
 
         private enum FixedTransitionState
