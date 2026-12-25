@@ -27,14 +27,15 @@ namespace TiltBrush
 {
     public enum TouchFxMode { Audio = 0, Follow = 1, Both = 2 }
     public enum TouchFxTarget { Hands = 0, Person = 1, All = 2 }
-    public enum TouchFxPreset { Firefly = 0, Flame = 1, Smoke = 2, Confetti = 3, Starlight = 4, Droplet = 5, Spark = 6, Mist = 7, Aurora = 8, Vortex = 9, Snow = 10, IceCrystal = 11, Frost = 12, IceSpark = 13 }
+    public enum TouchFxPreset { Firefly = 0, Flame = 1, Smoke = 2, Confetti = 3, Starlight = 4, Droplet = 5, Spark = 6, Mist = 7, Aurora = 8, Vortex = 9, Snow = 10, IceCrystal = 11, Frost = 12, IceSpark = 13, Leaves = 14, Petal = 15, Comet = 16, Streamers = 17 }
 
     public class TouchParticleManager : MonoBehaviour
     {
         public static readonly string[] PresetLabels =
             { "Firefly 반딧불이", "Flame 불꽃", "Smoke 연기", "Confetti 컨페티", "Starlight 별빛",
               "Droplet 물방울", "Spark 스파크", "Mist 안개", "Aurora 오로라", "Vortex 소용돌이",
-              "Snow 눈송이", "Ice 얼음결정", "Frost 서리", "IceSpark 아이스" };
+              "Snow 눈송이", "Ice 얼음결정", "Frost 서리", "IceSpark 아이스",
+              "Leaves 낙엽", "Petal 꽃잎", "Comet 혜성", "Streamer 리본" };
         public static readonly string[] ModeLabels =
             { "Sound 소리반응", "Follow 움직임", "Both 둘다" };
         public static readonly string[] TargetLabels =
@@ -196,6 +197,22 @@ namespace TiltBrush
                     Colors = new[]{ Color.white, new Color(.6f,.92f,1f), new Color(.35f,.7f,1f) },
                     Size=.03f, Life=.85f, Speed=1.25f, Rise=.25f, Spread=.5f, Rate=200f,
                     Gravity=-1.9f, Curl=.12f, Vortex=0f, Drag=1.7f, Additive=true, Stretch=true, BrushTex="Electricity" };
+                case TouchFxPreset.Leaves: return new PresetDef {
+                    Colors = new[]{ new Color(.85f,.5f,.15f), new Color(.65f,.75f,.25f), new Color(.9f,.7f,.2f) },
+                    Size=.07f, Life=3.0f, Speed=.2f, Rise=-.1f, Spread=.25f, Rate=90f,
+                    Gravity=-.7f, Curl=.7f, Vortex=.2f, Drag=1.8f, Additive=false, Stretch=false, BrushTex="Leaves" };
+                case TouchFxPreset.Petal: return new PresetDef {
+                    Colors = new[]{ new Color(1f,.75f,.85f), new Color(1f,.6f,.75f), Color.white },
+                    Size=.06f, Life=2.8f, Speed=.15f, Rise=.05f, Spread=.22f, Rate=95f,
+                    Gravity=-.45f, Curl=.65f, Vortex=.3f, Drag=1.6f, Additive=false, Stretch=false, BrushTex="Petal" };
+                case TouchFxPreset.Comet: return new PresetDef {
+                    Colors = new[]{ new Color(.7f,.9f,1f), Color.white, new Color(.45f,.65f,1f) },
+                    Size=.05f, Life=1.4f, Speed=.9f, Rise=.2f, Spread=.3f, Rate=150f,
+                    Gravity=-.6f, Curl=.25f, Vortex=.2f, Drag=1.2f, Additive=true, Stretch=true, BrushTex="Comet" };
+                case TouchFxPreset.Streamers: return new PresetDef {
+                    Colors = new[]{ Color.red, Color.yellow, Color.cyan, Color.magenta, Color.green },
+                    Size=.05f, Life=2.2f, Speed=.55f, Rise=.35f, Spread=.3f, Rate=120f,
+                    Gravity=-1.1f, Curl=.6f, Vortex=.5f, Drag=1.3f, Additive=true, Stretch=true, BrushTex="Streamers" };
                 default: return new PresetDef {
                     Colors = new[]{ new Color(.75f,1f,.45f), new Color(1f,.95f,.55f) },
                     Size=.045f, Life=2.4f, Speed=.16f, Rise=.12f, Spread=.2f, Rate=90f,

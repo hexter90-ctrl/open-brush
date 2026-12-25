@@ -55,11 +55,11 @@ namespace TiltBrush
             m_OnButton = CreateButton(parent, "OFF", "파티클 켜기/끄기 (드로잉 병행 가능)",
                 SketchControlsScript.GlobalCommands.TouchFxToggle, -1, new Vector3(0f, 0.66f, z), wide);
 
-            var presetScale = new Vector3(0.55f, 0.58f, 1f);
+            var presetScale = new Vector3(0.55f, 0.5f, 1f);
             for (int i = 0; i < TouchParticleManager.PresetLabels.Length; i++)
             {
                 float x = -0.57f + (i % 3) * 0.57f;
-                float y = 0.52f - (i / 3) * 0.115f;
+                float y = 0.54f - (i / 3) * 0.10f;
                 m_PresetButtons.Add(CreateButton(parent, TouchParticleManager.PresetLabels[i],
                     "파티클 프리셋 선택", SketchControlsScript.GlobalCommands.TouchFxPreset, i,
                     new Vector3(x, y, z), presetScale));
