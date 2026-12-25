@@ -101,6 +101,15 @@ namespace TiltBrush
         public int MotionCellCount => m_MotionCells.Count;
         public int MotionBlobCount => m_MotionBlobs.Count;
         public int FrameCount => m_FrameCount;
+        public string HandState
+        {
+            get
+            {
+                if (m_Hands == null || !m_Hands.running) return "손추적 서브시스템 꺼짐";
+                return $"손추적 L:{(m_Hands.leftHand.isTracked ? "O" : "-")} " +
+                       $"R:{(m_Hands.rightHand.isTracked ? "O" : "-")}";
+            }
+        }
         public bool PcaFramesFlowing =>
             m_LastFrameTicks != 0 &&
             DateTime.UtcNow.Ticks - m_LastFrameTicks < TimeSpan.TicksPerSecond;
@@ -405,8 +414,8 @@ namespace TiltBrush
             if (IsOn) foreach (var c in m_EmitterCenters) Burst(c, 60, 0.7f);
             StateChanged?.Invoke();
         }
-        public void SetRateScale(float v) { RateScale = Mathf.Clamp(v, 0.1f, 3f); }
-        public void SetSizeScale(float v) { SizeScale = Mathf.Clamp(v, 0.3f, 3f); }
+        public void SetRateScale(float v) { RateScale = Mathf.Clamp(v, 0.1f, 10f); }
+        public void SetSizeScale(float v) { SizeScale = Mathf.Clamp(v, 0.3f, 10f); }
 
         // PCA: HEADSET_CAMERA permission, then Camera2 frame capture.
         // Passthrough must be enabled on the headset for frames to flow
@@ -725,10 +734,16 @@ namespace TiltBrush
             }
             XRHand hand = left ? m_Hands.leftHand : m_Hands.rightHand;
             if (!hand.isTracked) return false;
-            XRHandJoint palm = hand.GetJoint(XRHandJointID.Palm);
-            if (!palm.TryGetPose(out Pose pose)) return false;
-            pos = pose.position;
-            return true;
+            foreach (var jointId in new[]{ XRHandJointID.Palm, XRHandJointID.Wrist,
+                                            XRHandJointID.IndexProximal })
+            {
+                if (hand.GetJoint(jointId).TryGetPose(out Pose pose))
+                {
+                    pos = pose.position;
+                    return true;
+                }
+            }
+            return false;
         }
 
         private void Update()

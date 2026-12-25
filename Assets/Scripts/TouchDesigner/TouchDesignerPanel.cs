@@ -74,9 +74,9 @@ namespace TiltBrush
                     new Vector3(-0.57f + i * 0.57f, -0.22f, z), third));
             }
             BuildSlider(parent, new Vector3(0f, -0.36f, -0.04f), "Amount 양",
-                0.1f, 3f, 1f, v => TouchParticleManager.Instance.SetRateScale(v.z));
+                0.1f, 10f, 1f, v => TouchParticleManager.Instance.SetRateScale(v.z));
             BuildSlider(parent, new Vector3(0f, -0.49f, -0.04f), "Size 크기",
-                0.3f, 3f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z));
+                0.3f, 10f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z));
             m_PcaButton = CreateButton(parent, "PCA 인물카메라 켜기", "패스스루 카메라 권한/프레임 확인",
                 SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1, new Vector3(0f, -0.58f, z), wide);
             m_StatusButton = CreateButton(parent, "", "상태",
@@ -147,7 +147,7 @@ namespace TiltBrush
                 ? $"\n프레임 OK ({m.FrameCount}) · 움직임 덩어리 {m.MotionBlobCount}개 · 칸 {m.MotionCellCount}개" +
                   (m.MotionCellCount >= 6 ? " · 인물 움직임 감지!" : " · 앞에서 움직여 보세요")
                 : "";
-            m_StatusButton.ButtonLabel = m.Status + "\n" + m.PcaStatus + live;
+            m_StatusButton.ButtonLabel = m.Status + "\n" + m.HandState + "\n" + m.PcaStatus + live;
         }
     }
 }
