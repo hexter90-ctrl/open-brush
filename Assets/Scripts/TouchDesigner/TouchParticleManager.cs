@@ -1,14 +1,21 @@
-// TouchDesigner-style particle prototype (stage 1).
+// TouchDesigner-style particles (stage 2).
 // Opt-in, default OFF. Emitters follow the wearer's hands (XRHandSubsystem
-// palm joints) or controllers, and/or a "person front" anchor placed ahead
-// of the headset. Person segmentation needs Passthrough Camera API frames;
-// this build only probes PCA permission/camera enumeration (see ProbePca)
-// and does NOT recognize a person yet -- the front anchor is a placeholder
-// ring where a person standing in front would be surrounded by particles.
+// palm joints) or controllers, and/or a "person front" anchor ahead of the
+// headset. Stage 1 placeholder ring was nearly invisible on device (sparse
+// small particles in a big ellipsoid, only after target+ON), so stage 2:
+// selecting Person/All auto-turns particles on, the anchor gets a bright
+// guide ring + much denser emission, and PCA now actually opens the
+// passthrough camera via Camera2 (HEADSET_CAMERA permission) and runs
+// frame-difference motion detection on the Y plane. Moving regions emit
+// particles on a plane 1.5 m ahead -- a motion silhouette approximation,
+// NOT ML person segmentation: still people fade into the background model,
+// headset motion suppresses detection, distance is fixed.
 // Audio path is read-only: level comes from AudioCaptureManager.CurrentLevel01
 // (verified stage4-audio-fix2 path), nothing here touches capture.
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.XR;
 using UnityEngine.XR.Hands;
@@ -56,13 +63,43 @@ namespace TiltBrush
         public float RateScale { get; private set; } = 1f;
         public float SizeScale { get; private set; } = 1f;
         public string Status { get; private set; } =
-            "꺼짐. 켜면 손/컨트롤러에서 파티클이 나와요. 인물 인식은 PCA 확인 단계예요.";
-        public string PcaStatus { get; private set; } = "PCA 미확인";
+            "꺼짐. ON을 누르면 손에서 파티클이 나와요.\n인물앞을 누르면 자동으로 켜져요.";
+        public string PcaStatus { get; private set; } = "PCA: 미확인\n인물앞 버튼을 눌러 보세요";
 
         private ParticleSystem m_Ps;
-        private float m_EmitAccum;
+        private readonly float[] m_EmitAccum = new float[4];
         private readonly Vector3[] m_PrevPos = new Vector3[4];
         private readonly bool[] m_PrevValid = new bool[4];
+        private LineRenderer m_GuideRingV;
+        private LineRenderer m_GuideRingH;
+
+        // PCA motion grid (written by camera thread, read on main thread).
+        private const int GridW = 64;
+        private const int GridH = 48;
+        private readonly byte[] m_Grid = new byte[GridW * GridH];
+        private readonly object m_GridLock = new object();
+        private readonly float[] m_Background = new float[GridW * GridH];
+        private bool m_BackgroundInit;
+        private readonly List<Vector2> m_MotionCells = new List<Vector2>();
+        private float m_LastMotionProcess;
+        private int m_FrameCount;
+        private long m_LastFrameTicks;
+        private volatile string m_PendingPcaStatus;
+        public int MotionCellCount => m_MotionCells.Count;
+        public int FrameCount => m_FrameCount;
+        public bool PcaFramesFlowing =>
+            m_LastFrameTicks != 0 &&
+            DateTime.UtcNow.Ticks - m_LastFrameTicks < TimeSpan.TicksPerSecond;
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private AndroidJavaObject m_CamThread;
+        private AndroidJavaObject m_CamHandler;
+        private AndroidJavaObject m_CamDevice;
+        private AndroidJavaObject m_CamSession;
+        private AndroidJavaObject m_ImageReader;
+        private bool m_CamStarting;
+        private bool m_CamRunning;
+#endif
         private XRHandSubsystem m_Hands;
         private readonly List<XRHandSubsystem> m_HandList = new List<XRHandSubsystem>();
 
@@ -132,14 +169,38 @@ namespace TiltBrush
                 renderer.material = mat;
             }
             m_Ps.Play();
+            m_GuideRingV = BuildGuideRing("TouchFxGuideV");
+            m_GuideRingH = BuildGuideRing("TouchFxGuideH");
+        }
+
+        private LineRenderer BuildGuideRing(string name)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(transform, false);
+            var lr = go.AddComponent<LineRenderer>();
+            lr.useWorldSpace = true;
+            lr.loop = true;
+            lr.positionCount = 48;
+            lr.widthMultiplier = 0.014f;
+            Shader shader = Shader.Find("Sprites/Default");
+            if (shader != null) lr.material = new Material(shader);
+            lr.startColor = lr.endColor = new Color(0.2f, 0.95f, 1f, 0.95f);
+            lr.enabled = false;
+            return lr;
         }
 
         public void SetOn(bool on)
         {
             IsOn = on;
-            if (!on && m_Ps != null) m_Ps.Clear();
+            if (!on)
+            {
+                if (m_Ps != null) m_Ps.Clear();
+                StopPcaCamera();
+                if (m_GuideRingV != null) m_GuideRingV.enabled = false;
+                if (m_GuideRingH != null) m_GuideRingH.enabled = false;
+            }
             Status = on
-                ? "켜짐. 패스스루 환경에서 손을 움직여 보세요. 소리 모드는 오디오 반응도 켜야 해요."
+                ? "켜짐. 손을 움직여 보세요.\n소리 모드는 오디오 반응도 켜야 해요."
                 : "꺼짐.";
             StateChanged?.Invoke();
         }
@@ -148,59 +209,300 @@ namespace TiltBrush
         public void SetTarget(TouchFxTarget t)
         {
             Target = t;
-            if (t != TouchFxTarget.Hands) ProbePca(requestPermission: true);
+            if (t != TouchFxTarget.Hands)
+            {
+                // Stage 1 trap: Person selected but particles still OFF
+                // looked like "nothing happens". Auto-on fixes that.
+                if (!IsOn) SetOn(true);
+                Status = "인물앞 켜짐. 1.5m 앞에 안내 링이 보여요.\n사람이 그 자리에서 움직이면 링이 초록으로 바뀌어요.";
+                ProbePca(requestPermission: true);
+            }
+            else
+            {
+                StopPcaCamera();
+                if (m_GuideRingV != null) m_GuideRingV.enabled = false;
+                if (m_GuideRingH != null) m_GuideRingH.enabled = false;
+            }
             StateChanged?.Invoke();
         }
         public void SetPreset(TouchFxPreset p) { Preset = p; StateChanged?.Invoke(); }
         public void SetRateScale(float v) { RateScale = Mathf.Clamp(v, 0.1f, 3f); }
         public void SetSizeScale(float v) { SizeScale = Mathf.Clamp(v, 0.3f, 3f); }
 
-        // PCA probe: permission + Camera2 enumeration only. No frames are
-        // read in this prototype, so no person recognition happens yet.
+        // PCA: HEADSET_CAMERA permission, then Camera2 frame capture.
+        // Passthrough must be enabled on the headset for frames to flow
+        // (Meta requirement, Horizon OS v74+, Quest 3/3S).
         public void ProbePca(bool requestPermission)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             const string kPerm = "horizonos.permission.HEADSET_CAMERA";
             if (!Permission.HasUserAuthorizedPermission(kPerm))
             {
-                PcaStatus = "PCA 권한 없음 (HEADSET_CAMERA)";
+                PcaStatus = "PCA: 카메라 권한 없음\n권한 창이 뜨면 허용해 주세요";
                 if (requestPermission)
                 {
                     var cb = new PermissionCallbacks();
-                    cb.PermissionGranted += _ => { EnumerateCameras(); StateChanged?.Invoke(); };
+                    cb.PermissionGranted += _ =>
+                    {
+                        PcaStatus = "PCA: 권한 허용됨\n카메라 여는 중...";
+                        StartPcaCamera();
+                        StateChanged?.Invoke();
+                    };
                     cb.PermissionDenied += _ =>
-                    { PcaStatus = "PCA 권한 거부됨. 설정>앱>XR Brush>권한에서 허용해 보세요."; StateChanged?.Invoke(); };
+                    {
+                        PcaStatus = "PCA: 권한 거부됨\n설정 > 앱 > XR Brush > 권한\n> 헤드셋 카메라 허용 후 다시 눌러 주세요";
+                        StateChanged?.Invoke();
+                    };
                     Permission.RequestUserPermission(kPerm, cb);
                 }
                 StateChanged?.Invoke();
                 return;
             }
-            EnumerateCameras();
+            StartPcaCamera();
 #else
-            PcaStatus = "PCA는 퀘스트 실기에서만 확인 가능";
+            PcaStatus = "PCA: 퀘스트 실기에서만 확인 가능";
 #endif
             StateChanged?.Invoke();
         }
 
-#if UNITY_ANDROID && !UNITY_EDITOR
-        private void EnumerateCameras()
+        public void StopPcaCamera()
         {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try { m_CamSession?.Call("close"); } catch { }
+            try { m_CamDevice?.Call("close"); } catch { }
+            try { m_ImageReader?.Call("close"); } catch { }
+            try { m_CamThread?.Call<bool>("quitSafely"); } catch { }
+            m_CamSession = null; m_CamDevice = null;
+            m_ImageReader = null; m_CamThread = null; m_CamHandler = null;
+            m_CamStarting = false; m_CamRunning = false;
+#endif
+            m_LastFrameTicks = 0;
+            m_MotionCells.Clear();
+            m_BackgroundInit = false;
+        }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private void StartPcaCamera()
+        {
+            if (m_CamRunning || m_CamStarting) return;
+            m_CamStarting = true;
             try
             {
+                m_CamThread = new AndroidJavaObject("android.os.HandlerThread", "XrBrushPca");
+                m_CamThread.Call("start");
+                using (var looper = m_CamThread.Call<AndroidJavaObject>("getLooper"))
+                    m_CamHandler = new AndroidJavaObject("android.os.Handler", looper);
+
+                using (var readerClass = new AndroidJavaClass("android.media.ImageReader"))
+                    // 640x480, YUV_420_888 (35), maxImages 3.
+                    m_ImageReader = readerClass.CallStatic<AndroidJavaObject>(
+                        "newInstance", 640, 480, 35, 3);
+                m_ImageReader.Call("setOnImageAvailableListener",
+                    new ImageListener(this), m_CamHandler);
+
+                string chosenId;
+                string allIds;
                 using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
                 using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
                 using (var mgr = activity.Call<AndroidJavaObject>("getSystemService", "camera"))
                 {
                     string[] ids = mgr.Call<string[]>("getCameraIdList");
-                    PcaStatus = $"PCA 권한 OK, 카메라 {ids.Length}개 [{string.Join(",", ids)}]. 프레임/인물은 다음 단계.";
+                    allIds = string.Join(",", ids);
+                    if (ids.Length == 0)
+                        throw new Exception("카메라 목록이 비어 있음 (패스스루 켜짐/권한 확인)");
+                    // Quest 3 passthrough RGB cameras are typically 50/51;
+                    // prefer 50, else first id. The status line shows which.
+                    chosenId = Array.IndexOf(ids, "50") >= 0 ? "50" : ids[0];
+                    PcaStatus = $"PCA: 카메라 [{allIds}] 중 {chosenId} 여는 중...";
+                    mgr.Call("openCamera", chosenId, new DeviceCallback(this), m_CamHandler);
                 }
             }
             catch (Exception e)
             {
-                PcaStatus = "PCA 카메라 열거 실패: " + e.Message;
+                m_CamStarting = false;
+                PcaStatus = "PCA: 카메라 열기 실패\n" + e.Message +
+                    "\n패스스루가 켜져 있는지 확인해 주세요";
+                StopPcaCamera();
             }
         }
+
+        private class DeviceCallback : AndroidJavaProxy
+        {
+            private readonly TouchParticleManager m_Mgr;
+            public DeviceCallback(TouchParticleManager mgr)
+                : base("android.hardware.camera2.CameraDevice$StateCallback") { m_Mgr = mgr; }
+
+            public void onOpened(AndroidJavaObject device)
+            {
+                try
+                {
+                    m_Mgr.m_CamDevice = device;
+                    using (var surface = m_Mgr.m_ImageReader.Call<AndroidJavaObject>("getSurface"))
+                    using (var list = new AndroidJavaObject("java.util.ArrayList"))
+                    {
+                        list.Call<bool>("add", surface);
+                        device.Call("createCaptureSession", list,
+                            new SessionCallback(m_Mgr), m_Mgr.m_CamHandler);
+                    }
+                    m_Mgr.m_PendingPcaStatus = "PCA: 카메라 열림\n촬영 세션 만드는 중...";
+                }
+                catch (Exception e)
+                {
+                    m_Mgr.m_PendingPcaStatus = "PCA: 세션 생성 실패\n" + e.Message;
+                }
+            }
+
+            public void onDisconnected(AndroidJavaObject device)
+            {
+                m_Mgr.m_PendingPcaStatus = "PCA: 카메라 연결 끊김\n인물앞 버튼을 다시 눌러 주세요";
+                m_Mgr.m_CamRunning = false; m_Mgr.m_CamStarting = false;
+            }
+
+            public void onError(AndroidJavaObject device, int error)
+            {
+                m_Mgr.m_PendingPcaStatus = $"PCA: 카메라 오류 {error}\n패스스루 켜짐/권한 확인 후 다시 눌러 주세요";
+                m_Mgr.m_CamRunning = false; m_Mgr.m_CamStarting = false;
+            }
+        }
+
+        private class SessionCallback : AndroidJavaProxy
+        {
+            private readonly TouchParticleManager m_Mgr;
+            public SessionCallback(TouchParticleManager mgr)
+                : base("android.hardware.camera2.CameraCaptureSession$StateCallback") { m_Mgr = mgr; }
+
+            public void onConfigured(AndroidJavaObject session)
+            {
+                try
+                {
+                    m_Mgr.m_CamSession = session;
+                    using (var surface = m_Mgr.m_ImageReader.Call<AndroidJavaObject>("getSurface"))
+                    using (var builder = m_Mgr.m_CamDevice.Call<AndroidJavaObject>(
+                               "createCaptureRequest", 1)) // TEMPLATE_PREVIEW
+                    {
+                        builder.Call("addTarget", surface);
+                        using (var request = builder.Call<AndroidJavaObject>("build"))
+                            session.Call<int>("setRepeatingRequest", request,
+                                (AndroidJavaObject)null, m_Mgr.m_CamHandler);
+                    }
+                    m_Mgr.m_CamRunning = true;
+                    m_Mgr.m_CamStarting = false;
+                    m_Mgr.m_PendingPcaStatus = "PCA: 프레임 받는 중\n앞에서 움직여 보세요";
+                }
+                catch (Exception e)
+                {
+                    m_Mgr.m_PendingPcaStatus = "PCA: 촬영 시작 실패\n" + e.Message;
+                    m_Mgr.m_CamStarting = false;
+                }
+            }
+
+            public void onConfigureFailed(AndroidJavaObject session)
+            {
+                m_Mgr.m_PendingPcaStatus = "PCA: 세션 설정 실패\n인물앞 버튼을 다시 눌러 주세요";
+                m_Mgr.m_CamStarting = false;
+            }
+        }
+
+        private class ImageListener : AndroidJavaProxy
+        {
+            private readonly TouchParticleManager m_Mgr;
+            public ImageListener(TouchParticleManager mgr)
+                : base("android.media.ImageReader$OnImageAvailableListener") { m_Mgr = mgr; }
+
+            public void onImageAvailable(AndroidJavaObject reader)
+            {
+                AndroidJavaObject image = null;
+                try
+                {
+                    image = reader.Call<AndroidJavaObject>("acquireLatestImage");
+                    if (image == null) return;
+                    m_Mgr.ReadYPlane(image);
+                }
+                catch { /* drop frame; status shows frame flow */ }
+                finally
+                {
+                    try { image?.Call("close"); } catch { }
+                    image?.Dispose();
+                }
+            }
+        }
+
+        // Camera thread: copy Y plane into the motion grid. The plane
+        // buffer is direct, so read it via its native address (passing a
+        // managed byte[] to Java would copy in and never come back).
+        private void ReadYPlane(AndroidJavaObject image)
+        {
+            int width = image.Call<int>("getWidth");
+            int height = image.Call<int>("getHeight");
+            using (var planes = image.Call<AndroidJavaObject>("getPlanes"))
+            using (var arrayClass = new AndroidJavaClass("java.lang.reflect.Array"))
+            using (var plane = arrayClass.CallStatic<AndroidJavaObject>("get", planes, 0))
+            using (var buffer = plane.Call<AndroidJavaObject>("getBuffer"))
+            {
+                int rowStride = plane.Call<int>("getRowStride");
+                int pixelStride = plane.Call<int>("getPixelStride");
+                IntPtr addr = AndroidJNI.GetDirectBufferAddress(buffer.GetRawObject());
+                if (addr == IntPtr.Zero || width <= 0 || height <= 0) return;
+                var row = new byte[width * Math.Max(1, pixelStride)];
+                lock (m_GridLock)
+                {
+                    for (int gy = 0; gy < GridH; gy++)
+                    {
+                        int srcY = gy * height / GridH;
+                        Marshal.Copy(addr + srcY * rowStride, row, 0, row.Length);
+                        for (int gx = 0; gx < GridW; gx++)
+                        {
+                            int srcX = gx * width / GridW;
+                            m_Grid[gy * GridW + gx] = row[srcX * pixelStride];
+                        }
+                    }
+                }
+            }
+            Interlocked.Increment(ref m_FrameCount);
+            m_LastFrameTicks = DateTime.UtcNow.Ticks;
+        }
 #endif
+
+        // Main thread, ~15 Hz: background model + motion cells.
+        private void ProcessMotion()
+        {
+            if (!PcaFramesFlowing) { m_MotionCells.Clear(); return; }
+            if (Time.time - m_LastMotionProcess < 0.066f) return;
+            m_LastMotionProcess = Time.time;
+            byte[] snapshot;
+            lock (m_GridLock) snapshot = (byte[])m_Grid.Clone();
+            if (!m_BackgroundInit)
+            {
+                for (int i = 0; i < snapshot.Length; i++) m_Background[i] = snapshot[i];
+                m_BackgroundInit = true;
+                return;
+            }
+            m_MotionCells.Clear();
+            int motion = 0;
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                float diff = Mathf.Abs(snapshot[i] - m_Background[i]);
+                if (diff > 28f) motion++;
+            }
+            // Whole frame changing = headset moving, not a person.
+            bool cameraMoving = motion > snapshot.Length * 0.6f;
+            for (int gy = 0; gy < GridH; gy++)
+            {
+                for (int gx = 0; gx < GridW; gx++)
+                {
+                    int i = gy * GridW + gx;
+                    float diff = Mathf.Abs(snapshot[i] - m_Background[i]);
+                    if (!cameraMoving && diff > 28f && (gx + gy) % 2 == 0)
+                    {
+                        m_MotionCells.Add(new Vector2(
+                            gx / (float)(GridW - 1) * 2f - 1f,
+                            gy / (float)(GridH - 1) * 2f - 1f));
+                    }
+                    float alpha = cameraMoving ? 0.2f : (diff > 28f ? 0.004f : 0.03f);
+                    m_Background[i] += (snapshot[i] - m_Background[i]) * alpha;
+                }
+            }
+        }
 
         private bool TryHandPos(bool left, out Vector3 pos)
         {
@@ -223,14 +525,27 @@ namespace TiltBrush
 
         private void Update()
         {
+            // Camera callbacks run on a handler thread; they only set
+            // m_PendingPcaStatus, applied here on the main thread.
+            string pending = m_PendingPcaStatus;
+            if (pending != null)
+            {
+                m_PendingPcaStatus = null;
+                PcaStatus = pending;
+                StateChanged?.Invoke();
+            }
             if (!IsOn || m_Ps == null) return;
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
             if (dt <= 0f) return;
 
-            var emitters = new List<(Vector3 pos, float speed, float ring)>();
+            ProcessMotion();
+            float audio = Mathf.Clamp01(AudioCaptureManager.CurrentLevel01);
+            var def = Def(Preset);
+
+            // (pos, speed, ring, accumIndex, rateMul, sizeMul)
+            var emitters = new List<(Vector3, float, float, int, float, float)>();
             if (Target != TouchFxTarget.Person)
             {
-                // Hands first; controllers as fallback per side.
                 for (int side = 0; side < 2; side++)
                 {
                     Vector3 pos;
@@ -246,34 +561,47 @@ namespace TiltBrush
                     float speed = m_PrevValid[side]
                         ? Vector3.Distance(pos, m_PrevPos[side]) / dt : 0f;
                     m_PrevPos[side] = pos; m_PrevValid[side] = true;
-                    emitters.Add((pos, speed, 0.03f));
+                    emitters.Add((pos, speed, 0.03f, side, 1f, 1f));
                 }
             }
             if (Target != TouchFxTarget.Hands)
             {
-                // Person-front placeholder ring: 1.6 m ahead of the headset,
-                // chest height. Replaced by segmentation outline later.
                 Camera cam = App.VrSdk != null ? App.VrSdk.GetVrCamera() : Camera.main;
                 if (cam != null)
                 {
                     Vector3 fwd = cam.transform.forward; fwd.y = 0f;
                     if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
                     fwd.Normalize();
-                    Vector3 center = cam.transform.position + fwd * 1.6f;
-                    center.y = Mathf.Max(0.4f, cam.transform.position.y - 0.35f);
-                    float speed = m_PrevValid[2]
-                        ? Vector3.Distance(center, m_PrevPos[2]) / dt : 0f;
-                    m_PrevPos[2] = center; m_PrevValid[2] = true;
-                    emitters.Add((center, speed, 0.45f));
+                    Vector3 right = Vector3.Cross(Vector3.up, fwd);
+                    Vector3 center = cam.transform.position + fwd * 1.5f;
+                    center.y = Mathf.Max(0.4f, cam.transform.position.y - 0.3f);
+                    bool motionActive = PcaFramesFlowing && m_MotionCells.Count >= 6;
+                    UpdateGuideRing(center, right, fwd, motionActive);
+                    if (motionActive)
+                    {
+                        EmitMotionSilhouette(center, right, def, audio, dt);
+                    }
+                    else
+                    {
+                        // Placeholder: dense + big so it cannot be missed
+                        // against bright passthrough (stage 1 was ~14/s of
+                        // 3 cm particles in a 0.9x1.4 m ellipsoid).
+                        float speed = m_PrevValid[2]
+                            ? Vector3.Distance(center, m_PrevPos[2]) / dt : 0f;
+                        m_PrevPos[2] = center; m_PrevValid[2] = true;
+                        emitters.Add((center, speed, 0.36f, 2, 6f, 1.7f));
+                    }
                 }
             }
-            if (emitters.Count == 0) return;
+            else
+            {
+                if (m_GuideRingV != null) m_GuideRingV.enabled = false;
+                if (m_GuideRingH != null) m_GuideRingH.enabled = false;
+            }
 
-            float audio = Mathf.Clamp01(AudioCaptureManager.CurrentLevel01);
-            var def = Def(Preset);
             foreach (var e in emitters)
             {
-                float follow = Mathf.Clamp01(e.speed / 1.2f);
+                float follow = Mathf.Clamp01(e.Item2 / 1.2f);
                 float drive;
                 switch (Mode)
                 {
@@ -281,30 +609,82 @@ namespace TiltBrush
                     case TouchFxMode.Follow: drive = 0.25f + follow * 1.8f; break;
                     default: drive = 0.2f + audio * 1.2f + follow * 1.2f; break;
                 }
-                m_EmitAccum += def.Rate * RateScale * drive * dt / emitters.Count;
-                int count = Mathf.FloorToInt(m_EmitAccum);
+                if (e.Item4 == 2) drive = Mathf.Max(drive, 0.9f); // person anchor always visible
+                m_EmitAccum[e.Item4] += def.Rate * e.Item5 * RateScale * drive * dt;
+                int count = Mathf.FloorToInt(m_EmitAccum[e.Item4]);
                 if (count <= 0) continue;
-                m_EmitAccum -= count;
-                count = Mathf.Min(count, 240);
-                float sizeBoost = Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.5f;
+                m_EmitAccum[e.Item4] -= count;
+                count = Mathf.Min(count, 400);
+                float sizeBoost = (Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.5f) * e.Item6;
                 for (int i = 0; i < count; i++)
                 {
-                    Vector3 offset = UnityEngine.Random.insideUnitSphere * e.ring;
-                    if (e.ring > 0.1f) offset.y *= 1.6f; // tall ring around person
-                    var ep = new ParticleSystem.EmitParams
-                    {
-                        position = e.pos + offset,
-                        velocity = UnityEngine.Random.insideUnitSphere * def.Speed
-                            + Vector3.up * def.Rise
-                            + (Mode != TouchFxMode.Audio
-                                ? Vector3.up * follow * 0.2f : Vector3.zero),
-                        startLifetime = def.Life * UnityEngine.Random.Range(0.6f, 1.3f),
-                        startSize = def.Size * SizeScale * sizeBoost
-                            * UnityEngine.Random.Range(0.7f, 1.4f),
-                        startColor = def.Colors[UnityEngine.Random.Range(0, def.Colors.Length)],
-                    };
-                    m_Ps.Emit(ep, 1);
+                    Vector3 offset = UnityEngine.Random.insideUnitSphere * e.Item3;
+                    if (e.Item3 > 0.1f) offset.y *= 1.7f;
+                    EmitOne(e.Item1 + offset, def, sizeBoost, follow);
                 }
+            }
+        }
+
+        private void EmitOne(Vector3 pos, PresetDef def, float sizeBoost, float follow)
+        {
+            var ep = new ParticleSystem.EmitParams
+            {
+                position = pos,
+                velocity = UnityEngine.Random.insideUnitSphere * def.Speed
+                    + Vector3.up * def.Rise
+                    + (Mode != TouchFxMode.Audio
+                        ? Vector3.up * follow * 0.2f : Vector3.zero),
+                startLifetime = def.Life * UnityEngine.Random.Range(0.6f, 1.3f),
+                startSize = def.Size * SizeScale * sizeBoost
+                    * UnityEngine.Random.Range(0.7f, 1.4f),
+                startColor = def.Colors[UnityEngine.Random.Range(0, def.Colors.Length)],
+            };
+            m_Ps.Emit(ep, 1);
+        }
+
+        // Motion cells -> particles on a 1.7x1.3 m plane 1.5 m ahead.
+        // Fixed distance and approximate FOV: an approximation, labelled
+        // as such in the panel status.
+        private void EmitMotionSilhouette(Vector3 center, Vector3 right,
+            PresetDef def, float audio, float dt)
+        {
+            float drive = Mode == TouchFxMode.Follow
+                ? 1.2f : 0.7f + audio * 1.6f;
+            m_EmitAccum[3] += def.Rate * 5f * RateScale * drive * dt;
+            int count = Mathf.Min(Mathf.FloorToInt(m_EmitAccum[3]), 400);
+            if (count <= 0) return;
+            m_EmitAccum[3] -= count;
+            float sizeBoost = (Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.5f) * 1.5f;
+            for (int i = 0; i < count; i++)
+            {
+                Vector2 cell = m_MotionCells[UnityEngine.Random.Range(0, m_MotionCells.Count)];
+                Vector3 pos = center
+                    + right * (cell.x * 0.85f + UnityEngine.Random.Range(-0.03f, 0.03f))
+                    + Vector3.up * (-cell.y * 0.65f + UnityEngine.Random.Range(-0.03f, 0.03f));
+                EmitOne(pos, def, sizeBoost, 0.5f);
+            }
+        }
+
+        private void UpdateGuideRing(Vector3 center, Vector3 right, Vector3 fwd,
+            bool motionActive)
+        {
+            if (m_GuideRingV == null || m_GuideRingH == null) return;
+            var color = motionActive
+                ? new Color(0.3f, 1f, 0.4f, 0.95f)   // green: motion detected
+                : new Color(0.2f, 0.95f, 1f, 0.95f); // cyan: waiting/placeholder
+            m_GuideRingV.enabled = m_GuideRingH.enabled = true;
+            m_GuideRingV.startColor = m_GuideRingV.endColor = color;
+            m_GuideRingH.startColor = m_GuideRingH.endColor = color;
+            for (int i = 0; i < 48; i++)
+            {
+                float a = i / 48f * Mathf.PI * 2f;
+                m_GuideRingV.SetPosition(i, center
+                    + right * (Mathf.Cos(a) * 0.42f)
+                    + Vector3.up * (Mathf.Sin(a) * 0.72f));
+                m_GuideRingH.SetPosition(i, center
+                    + right * (Mathf.Cos(a) * 0.42f)
+                    + fwd * (Mathf.Sin(a) * 0.42f)
+                    - Vector3.up * 0.72f);
             }
         }
     }

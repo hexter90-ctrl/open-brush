@@ -76,15 +76,15 @@ namespace TiltBrush
                 0.1f, 3f, 1f, v => TouchParticleManager.Instance.SetRateScale(v.z));
             BuildSlider(parent, new Vector3(0f, -0.45f, -0.04f), "Size 크기",
                 0.3f, 3f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z));
-            m_PcaButton = CreateButton(parent, "PCA 인물카메라 확인", "패스스루 카메라 권한/카메라 확인",
-                SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1, new Vector3(0f, -0.60f, z), wide);
+            m_PcaButton = CreateButton(parent, "PCA 인물카메라 켜기", "패스스루 카메라 권한/프레임 확인",
+                SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1, new Vector3(0f, -0.58f, z), wide);
             m_StatusButton = CreateButton(parent, "", "상태",
-                SketchControlsScript.GlobalCommands.Null, -1, new Vector3(0f, -0.78f, z),
-                new Vector3(1.85f, 0.95f, 1f));
+                SketchControlsScript.GlobalCommands.Null, -1, new Vector3(0f, -0.86f, z),
+                new Vector3(1.95f, 1.35f, 1f));
             var text = m_StatusButton.GetComponentInChildren<TextMeshPro>();
             if (text != null)
             {
-                text.fontSize = 5f;
+                text.fontSize = 7f;
                 text.textWrappingMode = TextWrappingModes.Normal;
             }
             m_Built = true;
@@ -142,7 +142,11 @@ namespace TiltBrush
                 m_ModeButtons[i].SetButtonSelected((int)m.Mode == i);
             for (int i = 0; i < m_TargetButtons.Count; i++)
                 m_TargetButtons[i].SetButtonSelected((int)m.Target == i);
-            m_StatusButton.ButtonLabel = m.Status + "\n" + m.PcaStatus;
+            string live = m.PcaFramesFlowing
+                ? $"\n프레임 OK ({m.FrameCount}) · 움직임 칸 {m.MotionCellCount}개" +
+                  (m.MotionCellCount >= 6 ? " · 인물 움직임 감지!" : " · 앞에서 움직여 보세요")
+                : "";
+            m_StatusButton.ButtonLabel = m.Status + "\n" + m.PcaStatus + live;
         }
     }
 }
