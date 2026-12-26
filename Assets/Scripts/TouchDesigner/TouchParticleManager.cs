@@ -101,6 +101,7 @@ namespace TiltBrush
         // this plane, so turning the head keeps particles on the person.
         private Vector3 m_PersonPlanePoint;
         private Vector3 m_PersonPlaneNormal = Vector3.back;
+        private Vector3 m_PersonAnchorFwd = Vector3.forward;
         private bool m_PersonAnchorValid;
         private float m_LastMotionTime = -10f;
         private Material m_MatAdditive;
@@ -967,13 +968,29 @@ namespace TiltBrush
                             m_PersonPlanePoint.y = Mathf.Max(
                                 0.4f, cam.transform.position.y - 0.3f);
                             m_PersonPlaneNormal = -fwd;
+                            m_PersonAnchorFwd = fwd;
                             m_PersonAnchorValid = true;
                             Burst(m_PersonPlanePoint, 40, 0.5f);
                         }
-                        m_LastMotionTime = Time.time;
-                        EmitMotionSilhouette(cam, def, audio, dt);
+                        // Head-pose compensation + reacquisition: the
+                        // plane is world-fixed and rays come from the
+                        // current camera, so turning the head keeps
+                        // particles on the person. If the head turns
+                        // far away (>60 deg) the person is out of view:
+                        // suspend emission but KEEP the anchor, so
+                        // looking back reacquires the same spot instead
+                        // of dragging particles along with the headset.
+                        Vector3 camFwd = cam.transform.forward; camFwd.y = 0f;
+                        float yawOff = camFwd.sqrMagnitude > 0.01f
+                            ? Vector3.Angle(camFwd.normalized, m_PersonAnchorFwd)
+                            : 0f;
+                        if (yawOff <= 60f)
+                        {
+                            m_LastMotionTime = Time.time;
+                            EmitMotionSilhouette(cam, def, audio, dt);
+                        }
                     }
-                    else if (Time.time - m_LastMotionTime > 3f)
+                    else if (Time.time - m_LastMotionTime > 10f)
                     {
                         // Person gone/still for a while: next motion
                         // re-anchors at wherever they are then.
