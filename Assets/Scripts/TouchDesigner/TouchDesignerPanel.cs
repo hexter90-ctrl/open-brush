@@ -1,7 +1,7 @@
 // TouchDesigner particle panel (PanelType.TouchDesigner = 20800).
-// Cloned widget-assembly pattern from PromptAnimationPanel. The particle
-// system runs independently of drawing tools: turning it on never captures
-// input, so the user can keep drawing with particles live.
+// Paged UI: 1) on/mode/target, 2) presets, 3) amount/size/detail.
+// Status is one small line at the bottom. The particle system runs
+// independently of drawing tools, so drawing works with particles live.
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -17,10 +17,14 @@ namespace TiltBrush
         private readonly List<TextOptionButton> m_PresetButtons = new List<TextOptionButton>();
         private readonly List<TextOptionButton> m_ModeButtons = new List<TextOptionButton>();
         private readonly List<TextOptionButton> m_TargetButtons = new List<TextOptionButton>();
+        private readonly List<GameObject>[] m_Pages =
+            { new List<GameObject>(), new List<GameObject>(), new List<GameObject>() };
         private TextOptionButton m_OnButton;
-        private TextOptionButton m_PcaButton;
+        private TextOptionButton m_PageLabel;
         private TextOptionButton m_StatusButton;
         private bool m_Built;
+        private static readonly string[] PageNames =
+            { "1/3 켜기·모드·대상", "2/3 프리셋", "3/3 양·크기·세부" };
 
         protected override void Awake()
         {
@@ -37,6 +41,8 @@ namespace TiltBrush
                 TouchParticleManager.Instance.StateChanged -= RefreshState;
         }
 
+        private void AddToPage(int page, Component c) => m_Pages[page].Add(c.gameObject);
+
         private void BuildWidgets()
         {
             if (m_TextButtonPrefab == null || m_SliderPrefab == null || m_Mesh == null)
@@ -46,46 +52,80 @@ namespace TiltBrush
             }
             Transform parent = m_Mesh.transform;
             const float z = -0.05f;
-            var wide = new Vector3(1.85f, 0.65f, 1f);
-            var half = new Vector3(0.85f, 0.82f, 1f);
-            var third = new Vector3(0.55f, 0.75f, 1f);
+            var wide = new Vector3(1.85f, 0.8f, 1f);
+            var third = new Vector3(0.55f, 0.9f, 1f);
+            var Cmd = SketchControlsScript.GlobalCommands.Null;
 
             CreateButton(parent, "Touch Particles", "터치디자이너 파티클",
-                SketchControlsScript.GlobalCommands.Null, -1, new Vector3(0f, 0.81f, z), wide);
-            m_OnButton = CreateButton(parent, "OFF", "파티클 켜기/끄기 (드로잉 병행 가능)",
-                SketchControlsScript.GlobalCommands.TouchFxToggle, -1, new Vector3(0f, 0.66f, z), wide);
+                Cmd, -1, new Vector3(0f, 0.82f, z), wide);
 
-            var presetScale = new Vector3(0.55f, 0.5f, 1f);
+            // Page 1: on / mode / target
+            m_OnButton = CreateButton(parent, "OFF", "파티클 켜기/끄기 (드로잉 병행 가능)",
+                SketchControlsScript.GlobalCommands.TouchFxToggle, -1,
+                new Vector3(0f, 0.58f, z), wide);
+            AddToPage(0, m_OnButton);
+            AddToPage(0, CreateButton(parent, "반응 모드", "소리/움직임/둘다",
+                Cmd, -1, new Vector3(0f, 0.38f, z), wide));
+            for (int i = 0; i < 3; i++)
+            {
+                var b = CreateButton(parent, TouchParticleManager.ModeLabels[i],
+                    "반응 모드", SketchControlsScript.GlobalCommands.TouchFxMode, i,
+                    new Vector3(-0.57f + i * 0.57f, 0.20f, z), third);
+                m_ModeButtons.Add(b); AddToPage(0, b);
+            }
+            AddToPage(0, CreateButton(parent, "대상", "손/인물앞/전부",
+                Cmd, -1, new Vector3(0f, 0.0f, z), wide));
+            for (int i = 0; i < 3; i++)
+            {
+                var b = CreateButton(parent, TouchParticleManager.TargetLabels[i],
+                    "이미터 대상", SketchControlsScript.GlobalCommands.TouchFxTarget, i,
+                    new Vector3(-0.57f + i * 0.57f, -0.18f, z), third);
+                m_TargetButtons.Add(b); AddToPage(0, b);
+            }
+
+            // Page 2: presets only, bigger buttons
+            var presetScale = new Vector3(0.55f, 0.85f, 1f);
             for (int i = 0; i < TouchParticleManager.PresetLabels.Length; i++)
             {
                 float x = -0.57f + (i % 3) * 0.57f;
-                float y = 0.54f - (i / 3) * 0.10f;
-                m_PresetButtons.Add(CreateButton(parent, TouchParticleManager.PresetLabels[i],
+                float y = 0.58f - (i / 3) * 0.17f;
+                var b = CreateButton(parent, TouchParticleManager.PresetLabels[i],
                     "파티클 프리셋 선택", SketchControlsScript.GlobalCommands.TouchFxPreset, i,
-                    new Vector3(x, y, z), presetScale));
+                    new Vector3(x, y, z), presetScale);
+                m_PresetButtons.Add(b); AddToPage(1, b);
             }
-            for (int i = 0; i < 3; i++)
-            {
-                m_ModeButtons.Add(CreateButton(parent, TouchParticleManager.ModeLabels[i],
-                    "반응 모드", SketchControlsScript.GlobalCommands.TouchFxMode, i,
-                    new Vector3(-0.57f + i * 0.57f, -0.08f, z), third));
-                m_TargetButtons.Add(CreateButton(parent, TouchParticleManager.TargetLabels[i],
-                    "이미터 대상", SketchControlsScript.GlobalCommands.TouchFxTarget, i,
-                    new Vector3(-0.57f + i * 0.57f, -0.22f, z), third));
-            }
-            BuildSlider(parent, new Vector3(0f, -0.36f, -0.04f), "Amount 양",
-                0.1f, 10f, 1f, v => TouchParticleManager.Instance.SetRateScale(v.z));
-            BuildSlider(parent, new Vector3(0f, -0.49f, -0.04f), "Size 크기",
-                0.3f, 10f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z));
-            m_PcaButton = CreateButton(parent, "PCA 인물카메라 켜기", "패스스루 카메라 권한/프레임 확인",
-                SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1, new Vector3(0f, -0.58f, z), wide);
+
+            // Page 3: amount / size / detail
+            AddToPage(2, CreateButton(parent, "Amount 양 (최대 10배)", "파티클 양",
+                Cmd, -1, new Vector3(0f, 0.60f, z), wide));
+            AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.42f, -0.04f), "Amount 양",
+                0.1f, 10f, 1f, v => TouchParticleManager.Instance.SetRateScale(v.z)));
+            AddToPage(2, CreateButton(parent, "Size 크기 (최대 10배)", "파티클 크기",
+                Cmd, -1, new Vector3(0f, 0.20f, z), wide));
+            AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.02f, -0.04f), "Size 크기",
+                0.3f, 10f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z)));
+            AddToPage(2, CreateButton(parent, "PCA 인물카메라 켜기",
+                "패스스루 카메라 권한/프레임 확인",
+                SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1,
+                new Vector3(0f, -0.22f, z), wide));
+
+            // Page navigation (always visible)
+            CreateButton(parent, "< 이전", "이전 페이지",
+                SketchControlsScript.GlobalCommands.TouchFxPage, -1,
+                new Vector3(-0.57f, -0.52f, z), third);
+            m_PageLabel = CreateButton(parent, PageNames[0], "현재 페이지",
+                Cmd, -1, new Vector3(0f, -0.52f, z), third);
+            CreateButton(parent, "다음 >", "다음 페이지",
+                SketchControlsScript.GlobalCommands.TouchFxPage, 1,
+                new Vector3(0.57f, -0.52f, z), third);
+
+            // Small one-line status
             m_StatusButton = CreateButton(parent, "", "상태",
-                SketchControlsScript.GlobalCommands.Null, -1, new Vector3(0f, -0.86f, z),
-                new Vector3(1.95f, 1.35f, 1f));
+                Cmd, -1, new Vector3(0f, -0.74f, z), new Vector3(1.95f, 0.55f, 1f));
             var text = m_StatusButton.GetComponentInChildren<TextMeshPro>();
             if (text != null)
             {
-                text.fontSize = 7f;
+                text.fontSize = 4.5f;
                 text.textWrappingMode = TextWrappingModes.Normal;
             }
             m_Built = true;
@@ -112,7 +152,7 @@ namespace TiltBrush
             return button;
         }
 
-        private void BuildSlider(Transform parent, Vector3 pos, string desc,
+        private AdvancedSlider BuildSlider(Transform parent, Vector3 pos, string desc,
             float min, float max, float initial, UnityEngine.Events.UnityAction<Vector3> onUpdate)
         {
             GameObject instance = Instantiate(m_SliderPrefab, parent);
@@ -129,12 +169,17 @@ namespace TiltBrush
             slider.SetInitialValueAndUpdate(Mathf.Clamp(initial, min, max));
             slider.onUpdateValue.AddListener(onUpdate);
             slider.RegisterComponent();
+            return slider;
         }
 
         private void RefreshState()
         {
             if (!m_Built) return;
             var m = TouchParticleManager.Instance;
+            for (int p = 0; p < 3; p++)
+                foreach (var go in m_Pages[p])
+                    if (go != null) go.SetActive(p == m.PanelPage);
+            m_PageLabel.ButtonLabel = PageNames[m.PanelPage];
             m_OnButton.ButtonLabel = m.IsOn ? "ON 켜짐 (드로잉 병행)" : "OFF 꺼짐";
             m_OnButton.SetButtonSelected(m.IsOn);
             for (int i = 0; i < m_PresetButtons.Count; i++)
@@ -143,11 +188,10 @@ namespace TiltBrush
                 m_ModeButtons[i].SetButtonSelected((int)m.Mode == i);
             for (int i = 0; i < m_TargetButtons.Count; i++)
                 m_TargetButtons[i].SetButtonSelected((int)m.Target == i);
-            string live = m.PcaFramesFlowing
-                ? $"\n프레임 OK ({m.FrameCount})"
-                : "";
-            m_StatusButton.ButtonLabel = m.Status + "\n" + m.HandState + "\n" +
-                m.PersonState + "\n" + m.PcaStatus + live;
+            string pca = m.PcaFramesFlowing
+                ? $"PCA OK · 덩어리 {m.MotionBlobCount}"
+                : m.PcaStatus.Split('\n')[0];
+            m_StatusButton.ButtonLabel = m.HandState + " · " + pca;
         }
     }
 }

@@ -234,6 +234,7 @@ namespace TiltBrush
             TouchFxMode = 18002,
             TouchFxTarget = 18003,
             TouchFxPcaProbe = 18004,
+            TouchFxPage = 18005, // iParam1 = -1/+1
         }
 
         public enum ControlsType
@@ -5091,6 +5092,9 @@ namespace TiltBrush
                     break;
                 case GlobalCommands.TouchFxPcaProbe:
                     TouchParticleManager.Instance.ProbePca(requestPermission: true);
+                    break;
+                case GlobalCommands.TouchFxPage:
+                    TouchParticleManager.Instance.ChangePanelPage(iParam1);
                     break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();

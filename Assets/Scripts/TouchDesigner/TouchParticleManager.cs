@@ -63,6 +63,12 @@ namespace TiltBrush
         public TouchFxMode Mode { get; private set; } = TouchFxMode.Both;
         public TouchFxTarget Target { get; private set; } = TouchFxTarget.Hands;
         public TouchFxPreset Preset { get; private set; } = TouchFxPreset.Firefly;
+        public int PanelPage { get; private set; }
+        public void ChangePanelPage(int delta)
+        {
+            PanelPage = (PanelPage + delta + 3) % 3;
+            StateChanged?.Invoke();
+        }
         public float RateScale { get; private set; } = 1f;
         public float SizeScale { get; private set; } = 1f;
         public string Status { get; private set; } =
