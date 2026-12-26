@@ -1,13 +1,15 @@
 TouchFX person segmentation third-party components
 
-1. MediaPipe Selfie Segmentation model (selfie_segmenter.bytes)
-   Copyright Google LLC. Authors per model card: Tingbo Hou,
-   Siargey Pisarchyk, Karthik Raveendran.
+1. DeepLab v3 MobileNet segmentation model (deeplab_person.bytes)
+   Copyright The TensorFlow Authors.
    Licensed under the Apache License, Version 2.0.
-   Unmodified float16 model, version 1, from
-   https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite
-   SHA-256 191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b
-   Model card: https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Selfie%20Segmentation.pdf
+   Unmodified float model, 257x257 input, 21 PASCAL VOC classes
+   (person = class 15), from
+   https://storage.googleapis.com/download.tensorflow.org/models/tflite/gpu/deeplabv3_257_mv_gpu.tflite
+   SHA-256 68a539782c2c6a72f8aac3724600124a85ed977162b44e84cbae5db717c933c6
+   Standard TFLite operators only. Replaced the MediaPipe selfie
+   segmenter, whose Convolution2DTransposeBias custom op plain
+   TFLite cannot run.
 
 2. TensorFlow Lite runtime 2.16.1
    (Assets/Plugins/Android/tensorflow-lite.aar,

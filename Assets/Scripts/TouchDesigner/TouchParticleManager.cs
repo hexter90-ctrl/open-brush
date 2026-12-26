@@ -7,7 +7,7 @@
 // world-anchored plane so they do not chase the headset or fill the
 // centre of view. PCA opens the passthrough camera via Camera2
 // (HEADSET_CAMERA permission). Person detection is ML segmentation
-// (MediaPipe selfie segmenter via TFLite, see PersonSegmenter.cs):
+// (DeepLab v3 via TFLite, standard ops only, see PersonSegmenter.cs):
 // a still person stays segmented and several people share one mask.
 // Frame-difference motion detection remains as a toggleable fallback
 // (still people fade into its background model). Either way the
@@ -86,13 +86,13 @@ namespace TiltBrush
         public int PanelPage { get; private set; }
         public void ChangePanelPage(int delta)
         {
-            PanelPage = (PanelPage + delta + 4) % 4;
+            PanelPage = (PanelPage + delta + 5) % 5;
             StateChanged?.Invoke();
         }
 
         // Hand gestures -> particle preset switch + burst at the hand.
         // Opt-in, default OFF; only fires while particles are ON.
-        // Mapping is chosen on panel page 4 (tap a gesture to cycle
+        // Mapping is chosen on panel page 5 (tap a gesture to cycle
         // its preset). Detection is joint-distance based on
         // XRHandSubsystem (pinch / fist / open hand / index point),
         // edge-triggered with a hold requirement and cooldown so a
@@ -448,9 +448,15 @@ namespace TiltBrush
                 else if (held == 6) // middle+ring folded: forward vortex
                 {
                     // Particles leave in a ring around the aim axis
-                    // with tangential velocity, so the stream
-                    // swirls as it travels forward while held.
-                    m_GestureEmitAccum[side] += 500f * RateScale * dt;
+                    // with tangential velocity, so the stream swirls
+                    // as it travels forward while held. The SELECTED
+                    // preset applies in full (touchfx9 feedback: not
+                    // vortex-only): emission rate, lifetime, size,
+                    // colors, speed/rise/spread from the preset def,
+                    // and ApplyOperators adds its curl/gravity/drag
+                    // plus swirl around this gesture axis.
+                    m_GestureEmitAccum[side] +=
+                        500f * (def.Rate / 130f) * RateScale * dt;
                     int count = Mathf.Min(
                         Mathf.FloorToInt(m_GestureEmitAccum[side]), 50);
                     m_GestureEmitAccum[side] -= count;
@@ -476,8 +482,12 @@ namespace TiltBrush
                                 radial * r,
                             velocity = axis *
                                     UnityEngine.Random.Range(2.6f, 3.4f) +
-                                tangent * 1.7f,
-                            startLifetime = UnityEngine.Random.Range(1.1f, 1.5f),
+                                tangent * 1.7f +
+                                UnityEngine.Random.insideUnitSphere *
+                                    def.Speed * 0.6f +
+                                Vector3.up * def.Rise * 0.5f,
+                            startLifetime = def.Life *
+                                UnityEngine.Random.Range(0.7f, 1.3f),
                             startSize = def.Size * SizeScale * 0.85f *
                                 UnityEngine.Random.Range(0.7f, 1.3f),
                             startColor = def.Colors[
@@ -798,7 +808,7 @@ namespace TiltBrush
                       (m_LumaMean >= 0 && m_LumaMean < 3f
                           ? " BLACK(passthrough?)" : "");
                 string line2 =
-                    $"perm={m_PermState} cam=[{m_CamIds}] {m_CamState}" +
+                    $"perm={m_PermState} cam={m_CamState}" +
                     (m_WatchdogRestarts > 0 ? $" restart={m_WatchdogRestarts}" : "") +
                     (m_ImgErrorCount > 0
                         ? $" err={m_ImgErrorCount} {m_ImgLastError}" : "") +
@@ -1050,7 +1060,9 @@ namespace TiltBrush
             var def = Def(Preset);
             bool gestureForce = GestureEnabled &&
                 (m_GestureHeld[0] == 1 || m_GestureHeld[0] == 2 ||
-                 m_GestureHeld[1] == 1 || m_GestureHeld[1] == 2);
+                 m_GestureHeld[0] == 6 ||
+                 m_GestureHeld[1] == 1 || m_GestureHeld[1] == 2 ||
+                 m_GestureHeld[1] == 6);
             if (!gestureForce && def.Curl <= 0f && def.Vortex <= 0f &&
                 def.Gravity == 0f && def.Drag <= 0f)
                 return;
@@ -1093,6 +1105,25 @@ namespace TiltBrush
                     for (int side = 0; side < 2; side++)
                     {
                         int held = m_GestureHeld[side];
+                        if (held == 6)
+                        {
+                            // Forward vortex: keep swirling around
+                            // the gesture aim axis (line through the
+                            // fingertip) while the preset's own
+                            // curl/gravity/drag also apply above.
+                            Vector3 axis = m_GesturePointDir[side];
+                            Vector3 rel = pos - m_GestureIndexTipWorld[side];
+                            float along = Vector3.Dot(rel, axis);
+                            if (along < -0.1f || along > 4f) continue;
+                            Vector3 radialVec = rel - axis * along;
+                            float rDist = radialVec.magnitude;
+                            if (rDist < 0.01f || rDist > 0.6f) continue;
+                            Vector3 tangent = Vector3.Cross(
+                                axis, radialVec / rDist).normalized;
+                            vel += tangent * (2.4f * dt) +
+                                   axis * (0.8f * dt);
+                            continue;
+                        }
                         if (held != 1 && held != 2) continue;
                         Vector3 toPalm = m_GesturePalmWorld[side] - pos;
                         float dist = toPalm.magnitude;
@@ -1732,7 +1763,7 @@ namespace TiltBrush
             ProcessMotionMask();
         }
 
-        // ML mask (256x256, row 0 = top, same orientation as the PCA
+        // ML mask (257x257, row 0 = top, same orientation as the PCA
         // frame) downsampled onto the outline grid, then blobbed.
         // Several people share the mask; separated people form
         // separate blobs, overlapping people merge into one.
@@ -2125,28 +2156,28 @@ namespace TiltBrush
                 Destroy(quad.GetComponent<Collider>());
                 quad.transform.SetParent(m_Hud.transform, false);
                 quad.transform.localPosition = new Vector3(0f, 0f, 0.012f);
-                quad.transform.localScale = new Vector3(1.58f, 0.42f, 1f);
+                quad.transform.localScale = new Vector3(1.12f, 0.30f, 1f);
                 Shader sh = Shader.Find("Sprites/Default") ??
                     Shader.Find("Unlit/Color");
                 var mat = new Material(sh)
                 {
-                    color = new Color(0f, 0f, 0.05f, 0.62f),
+                    color = new Color(0f, 0f, 0.05f, 0.82f),
                 };
                 quad.GetComponent<MeshRenderer>().material = mat;
                 var textGo = new GameObject("HudText");
                 textGo.transform.SetParent(m_Hud.transform, false);
                 m_HudText = textGo.AddComponent<TextMeshPro>();
-                m_HudText.fontSize = 0.052f;
+                m_HudText.fontSize = 0.040f;
                 m_HudText.alignment = TextAlignmentOptions.Center;
                 m_HudText.verticalAlignment = VerticalAlignmentOptions.Middle;
                 m_HudText.color = Color.white;
                 m_HudText.textWrappingMode = TextWrappingModes.Normal;
                 var rect = m_HudText.rectTransform;
-                rect.sizeDelta = new Vector2(1.52f, 0.40f);
+                rect.sizeDelta = new Vector2(1.08f, 0.28f);
             }
             if (m_Hud.transform.parent != cam.transform)
                 m_Hud.transform.SetParent(cam.transform, false);
-            m_Hud.transform.localPosition = new Vector3(0f, -0.42f, 1.35f);
+            m_Hud.transform.localPosition = new Vector3(0f, -0.55f, 1.25f);
             m_Hud.transform.localRotation = Quaternion.identity;
             m_Hud.transform.localScale = Vector3.one;
             if (!m_Hud.activeSelf) m_Hud.SetActive(true);

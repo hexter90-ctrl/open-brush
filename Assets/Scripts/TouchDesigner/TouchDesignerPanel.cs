@@ -1,5 +1,6 @@
 // TouchDesigner particle panel (PanelType.TouchDesigner = 20800).
-// Paged UI: 1) on/mode/target, 2) presets, 3) amount/size/detail.
+// Paged UI: 1) on/mode/target, 2-3) presets (9 per page),
+// 4) amount/size/detail, 5) gestures.
 // Status is one small line at the bottom. The particle system runs
 // independently of drawing tools, so drawing works with particles live.
 using System.Collections.Generic;
@@ -19,7 +20,8 @@ namespace TiltBrush
         private readonly List<TextOptionButton> m_TargetButtons = new List<TextOptionButton>();
         private readonly List<GameObject>[] m_Pages =
             { new List<GameObject>(), new List<GameObject>(),
-              new List<GameObject>(), new List<GameObject>() };
+              new List<GameObject>(), new List<GameObject>(),
+              new List<GameObject>() };
         private readonly List<TextOptionButton> m_GestureButtons =
             new List<TextOptionButton>();
         private TextOptionButton m_GestureOnButton;
@@ -31,8 +33,8 @@ namespace TiltBrush
         private TextOptionButton m_StatusButton;
         private bool m_Built;
         private static readonly string[] PageNames =
-            { "1/4 켜기·모드·대상", "2/4 프리셋", "3/4 양·크기·세부",
-              "4/4 손가락 제스처" };
+            { "1/5 켜기·모드·대상", "2/5 프리셋 A", "3/5 프리셋 B",
+              "4/5 양·크기·세부", "5/5 손가락 제스처" };
 
         protected override void Awake()
         {
@@ -97,28 +99,37 @@ namespace TiltBrush
                 new Vector3(0f, -0.36f, z), wide);
             AddToPage(0, m_StyleButton);
 
-            // Page 2: presets only, bigger buttons
-            var presetScale = new Vector3(0.55f, 0.85f, 1f);
+            // Pages 2-3: presets split 9 + 9 (touchfx9 feedback:
+            // all 18 on one page made labels huge and overlapping).
+            // 3x3 grid with wide row spacing, smaller label text.
+            var presetScale = new Vector3(0.55f, 0.95f, 1f);
             for (int i = 0; i < TouchParticleManager.PresetLabels.Length; i++)
             {
-                float x = -0.57f + (i % 3) * 0.57f;
-                float y = 0.58f - (i / 3) * 0.17f;
+                int slot = i % 9;
+                float x = -0.57f + (slot % 3) * 0.57f;
+                float y = 0.50f - (slot / 3) * 0.30f;
                 var b = CreateButton(parent, TouchParticleManager.PresetLabels[i],
                     "파티클 프리셋 선택", SketchControlsScript.GlobalCommands.TouchFxPreset, i,
                     new Vector3(x, y, z), presetScale);
-                m_PresetButtons.Add(b); AddToPage(1, b);
+                var label = b.GetComponentInChildren<TextMeshPro>();
+                if (label != null)
+                {
+                    label.fontSize = 5.2f;
+                    label.textWrappingMode = TextWrappingModes.Normal;
+                }
+                m_PresetButtons.Add(b); AddToPage(1 + i / 9, b);
             }
 
-            // Page 3: amount / size / detail
-            AddToPage(2, CreateButton(parent, "Amount 양 (최대 10배)", "파티클 양",
+            // Page 4: amount / size / detail
+            AddToPage(3, CreateButton(parent, "Amount 양 (최대 10배)", "파티클 양",
                 Cmd, -1, new Vector3(0f, 0.62f, z), wide));
-            AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.46f, -0.04f), "Amount 양",
+            AddToPage(3, BuildSlider(parent, new Vector3(0f, 0.46f, -0.04f), "Amount 양",
                 0.1f, 10f, 1f, v => TouchParticleManager.Instance.SetRateScale(v.z)));
-            AddToPage(2, CreateButton(parent, "Size 크기 (최대 10배)", "파티클 크기",
+            AddToPage(3, CreateButton(parent, "Size 크기 (최대 10배)", "파티클 크기",
                 Cmd, -1, new Vector3(0f, 0.28f, z), wide));
-            AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.12f, -0.04f), "Size 크기",
+            AddToPage(3, BuildSlider(parent, new Vector3(0f, 0.12f, -0.04f), "Size 크기",
                 0.3f, 10f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z)));
-            AddToPage(2, CreateButton(parent, "PCA 인물카메라 재시작",
+            AddToPage(3, CreateButton(parent, "PCA 인물카메라 재시작",
                 "패스스루 카메라 강제 재시작/권한 확인",
                 SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1,
                 new Vector3(0f, -0.04f, z), wide));
@@ -126,23 +137,23 @@ namespace TiltBrush
                 "ML 인물 인식 / 움직임 차분 폴백 전환",
                 SketchControlsScript.GlobalCommands.TouchFxPersonDetect, -1,
                 new Vector3(0f, -0.20f, z), wide);
-            AddToPage(2, m_DetectButton);
+            AddToPage(3, m_DetectButton);
             m_PaletteToggleButton = CreateButton(parent,
                 "팔레트 토글 (Y버튼/손목 아이콘): ON",
                 "끄면 Y 버튼은 다시 실행(Redo), 손목 아이콘 숨김",
                 SketchControlsScript.GlobalCommands.TouchFxPaletteToggle, -1,
                 new Vector3(0f, -0.36f, z), wide);
-            AddToPage(2, m_PaletteToggleButton);
+            AddToPage(3, m_PaletteToggleButton);
 
-            // Page 4: hand gestures -> preset mapping (opt-in, OFF).
+            // Page 5: hand gestures -> preset mapping (opt-in, OFF).
             // Seven gestures now, so rows are compact to stay clear
             // of the page navigation at y=-0.52.
             m_GestureOnButton = CreateButton(parent, "제스처 입력 OFF",
                 "양손 가능. 검지만=띄우기, 검지+중지=레이저, 엄지+검지=앞으로, 중지+약지 접기=소용돌이",
                 SketchControlsScript.GlobalCommands.TouchFxGesture, -1,
                 new Vector3(0f, 0.62f, z), wide);
-            AddToPage(3, m_GestureOnButton);
-            AddToPage(3, CreateButton(parent, "행 누르면 프리셋 변경 · 중지+약지 접을 땐 검지·새끼 펴기",
+            AddToPage(4, m_GestureOnButton);
+            AddToPage(4, CreateButton(parent, "행 누르면 프리셋 변경 · 중지+약지 접을 땐 검지·새끼 펴기",
                 "제스처별 효과 매핑 선택", Cmd, -1,
                 new Vector3(0f, 0.46f, z), wide));
             var gestureRow = new Vector3(1.85f, 0.62f, 1f);
@@ -153,7 +164,7 @@ namespace TiltBrush
                     "이 제스처의 프리셋 바꾸기",
                     SketchControlsScript.GlobalCommands.TouchFxGestureMap, i,
                     new Vector3(0f, 0.30f - i * 0.115f, z), gestureRow);
-                m_GestureButtons.Add(b); AddToPage(3, b);
+                m_GestureButtons.Add(b); AddToPage(4, b);
             }
 
             // Page navigation (always visible)
@@ -178,7 +189,7 @@ namespace TiltBrush
             var text = m_StatusButton.GetComponentInChildren<TextMeshPro>();
             if (text != null)
             {
-                text.fontSize = 7.5f;
+                text.fontSize = 6.2f;
                 text.textWrappingMode = TextWrappingModes.Normal;
                 text.color = Color.white;
             }
@@ -243,7 +254,7 @@ namespace TiltBrush
             {
                 m_StatusButton.ButtonLabel = "상태 오류: " + e.Message;
             }
-            for (int p = 0; p < 4; p++)
+            for (int p = 0; p < 5; p++)
                 foreach (var go in m_Pages[p])
                     if (go != null) go.SetActive(p == m.PanelPage);
             m_PageLabel.ButtonLabel = PageNames[m.PanelPage];

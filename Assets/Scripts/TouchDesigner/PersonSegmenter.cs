@@ -1,10 +1,13 @@
 // ML person segmentation for TouchFX (replaces motion differencing as
 // the primary person detector: a still person stays segmented, and
 // several people in frame all land in the same person mask).
-// Model: MediaPipe Selfie Segmentation, float16, 256x256, Apache-2.0
-// (Google LLC; see Assets/Resources/TouchFx/NOTICE.txt). It is a
-// selfie/portrait model, so a distant or small person may segment
-// weakly, and overlapping people merge into one mask region -- this is
+// Model: DeepLab v3 MobileNet, 257x257, 21 PASCAL VOC classes
+// (person = 15), Apache-2.0 (see Assets/Resources/TouchFx/NOTICE.txt).
+// The previous MediaPipe selfie model used the MediaPipe custom op
+// Convolution2DTransposeBias, which plain TFLite cannot run
+// (headset: "unresolved custom op", node 244) -- DeepLab uses only
+// standard TFLite operators, verified by local inference before
+// shipping. Overlapping people merge into one mask region -- this is
 // semantic segmentation, not per-instance tracking.
 // Runtime: TensorFlow Lite 2.16.1 Java API (Apache-2.0) bundled as
 // AARs in Assets/Plugins/Android. Input/output go through direct
@@ -21,7 +24,9 @@ namespace TiltBrush
 {
     public class PersonSegmenter
     {
-        public const int InputSize = 256;
+        public const int InputSize = 257;
+        private const int Classes = 21;
+        private const int PersonClass = 15;
         public bool Ready { get; private set; }
         public string Status { get; private set; } = "ML: 미초기화";
         public float LastInferenceMs { get; private set; }
@@ -34,7 +39,7 @@ namespace TiltBrush
             DateTime.UtcNow.Ticks - LastMaskTicks < TimeSpan.TicksPerSecond;
 
         private readonly float[] m_Input = new float[InputSize * InputSize * 3];
-        private readonly float[] m_Output = new float[InputSize * InputSize];
+        private readonly float[] m_Output = new float[InputSize * InputSize * Classes];
         private readonly float[] m_Mask = new float[InputSize * InputSize];
         private readonly object m_MaskLock = new object();
         [ThreadStatic] private static bool s_ThreadAttached;
@@ -57,7 +62,7 @@ namespace TiltBrush
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
             {
-                var asset = Resources.Load<TextAsset>("TouchFx/selfie_segmenter");
+                var asset = Resources.Load<TextAsset>("TouchFx/deeplab_person");
                 if (asset == null || asset.bytes == null || asset.bytes.Length == 0)
                 {
                     Status = "ML: 모델 파일 없음 (Resources/TouchFx)";
@@ -80,7 +85,7 @@ namespace TiltBrush
                 options.Dispose();
 
                 m_InputBuffer = AllocateDirect(InputSize * InputSize * 3 * 4);
-                m_OutputBuffer = AllocateDirect(InputSize * InputSize * 4);
+                m_OutputBuffer = AllocateDirect(InputSize * InputSize * Classes * 4);
                 unsafe
                 {
                     m_InputAddr = (IntPtr)AndroidJNI.GetDirectBufferAddress(
@@ -95,12 +100,12 @@ namespace TiltBrush
                     return false;
                 }
                 Ready = true;
-                Status = "ML: 준비됨 (MediaPipe 셀피 세그멘테이션)";
+                Status = "ML OK DeepLab";
                 return true;
             }
             catch (Exception e)
             {
-                Status = "ML: 초기화 실패 " + e.Message;
+                Status = "ML ERR init " + ShortError(e);
                 Close();
                 return false;
             }
@@ -157,32 +162,44 @@ namespace TiltBrush
                 LastInferenceMs = (float)sw.Elapsed.TotalMilliseconds;
                 Marshal.Copy(m_OutputAddr, m_Output, 0, m_Output.Length);
 #endif
-                // Output is already a sigmoid probability in [0,1]
-                // (the activation is baked into this model), so
-                // person = probability > 0.5. touchfx6 treated it as
-                // a logit and cut at > 0, which made nearly the whole
-                // frame "person": the blob was the full grid, its
-                // boundary was the frame edge, and no particles ever
-                // landed on the actual person.
+                // DeepLab outputs per-class logits. Convert to a
+                // person probability mask: sigmoid(person logit -
+                // best other logit), so mask > 0.5 exactly when the
+                // person class wins the argmax. Downstream threshold
+                // stays > 0.5 as before.
                 int person = 0;
                 float max = float.MinValue;
-                for (int i = 0; i < m_Output.Length; i++)
+                lock (m_MaskLock)
                 {
-                    if (m_Output[i] > 0.5f) person++;
-                    if (m_Output[i] > max) max = m_Output[i];
+                    for (int px = 0; px < m_Mask.Length; px++)
+                    {
+                        int baseIdx = px * Classes;
+                        float personLogit = m_Output[baseIdx + PersonClass];
+                        float bestOther = float.MinValue;
+                        for (int c = 0; c < Classes; c++)
+                        {
+                            if (c == PersonClass) continue;
+                            if (m_Output[baseIdx + c] > bestOther)
+                                bestOther = m_Output[baseIdx + c];
+                        }
+                        float diff = personLogit - bestOther;
+                        float prob = 1f / (1f + Mathf.Exp(-diff));
+                        m_Mask[px] = prob;
+                        if (prob > 0.5f) person++;
+                        if (prob > max) max = prob;
+                    }
                 }
-                MaskCoverage = person / (float)m_Output.Length;
+                MaskCoverage = person / (float)m_Mask.Length;
                 MaskMax = max;
                 InferenceCount++;
-                lock (m_MaskLock) Array.Copy(m_Output, m_Mask, m_Output.Length);
                 LastMaskTicks = DateTime.UtcNow.Ticks;
-                Status = $"ML: 추론 {InferenceCount}회 {LastInferenceMs:0}ms " +
-                    $"마스크 {MaskCoverage * 100f:0.0}% 최대 {MaskMax:0.0}";
+                Status = $"ML OK n={InferenceCount} {LastInferenceMs:0}ms " +
+                    $"mask={MaskCoverage * 100f:0.0}%";
                 return true;
             }
             catch (Exception e)
             {
-                Status = "ML: 추론 실패 " + e.Message;
+                Status = "ML ERR run " + ShortError(e);
                 Ready = false;
                 return false;
             }
@@ -205,16 +222,28 @@ namespace TiltBrush
                     float yv = 1.164f * (yPlane[yRow + sx] - 16);
                     float u = uPlane[cRow * uStride + (sx / 2) * uPixelStride] - 128;
                     float v = vPlane[cRow * vStride + (sx / 2) * vPixelStride] - 128;
-                    // BT.601 limited range (Quest YUV_420_888).
-                    m_Input[idx++] = Mathf.Clamp01((yv + 1.596f * v) / 255f);
+                    // BT.601 limited range (Quest YUV_420_888), then
+                    // DeepLab normalization to [-1, 1].
+                    m_Input[idx++] = Mathf.Clamp01((yv + 1.596f * v) / 255f) * 2f - 1f;
                     m_Input[idx++] = Mathf.Clamp01(
-                        (yv - 0.813f * v - 0.391f * u) / 255f);
-                    m_Input[idx++] = Mathf.Clamp01((yv + 2.018f * u) / 255f);
+                        (yv - 0.813f * v - 0.391f * u) / 255f) * 2f - 1f;
+                    m_Input[idx++] = Mathf.Clamp01((yv + 2.018f * u) / 255f) * 2f - 1f;
                 }
             }
         }
 
-        // Main thread: copy the latest mask (256x256, row 0 = top).
+        // One short line for the HUD: exception type + first words,
+        // never the full multi-line Java stack text (it buried the
+        // panel in touchfx8 screenshots).
+        private static string ShortError(Exception e)
+        {
+            string msg = (e.Message ?? "").Replace('\n', ' ').Replace('\r', ' ');
+            if (msg.Contains("custom op")) return "custom-op";
+            if (msg.Length > 42) msg = msg.Substring(0, 42);
+            return e.GetType().Name + " " + msg;
+        }
+
+        // Main thread: copy the latest mask (257x257, row 0 = top).
         public bool CopyMask(float[] dst)
         {
             if (dst == null || dst.Length < m_Mask.Length) return false;
