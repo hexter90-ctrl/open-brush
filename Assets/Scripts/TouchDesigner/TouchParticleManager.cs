@@ -22,6 +22,7 @@ using System.Threading;
 using UnityEngine;
 using UnityEngine.XR;
 using UnityEngine.XR.Hands;
+using TMPro;
 #if UNITY_ANDROID
 using UnityEngine.Android;
 #endif
@@ -97,35 +98,46 @@ namespace TiltBrush
         // edge-triggered with a hold requirement and cooldown so a
         // held pose fires once.
         public static readonly string[] GestureLabels =
-            { "핀치", "주먹", "손펴기", "검지 가리키기" };
+            { "핀치", "주먹", "손펴기", "검지만 띄우기", "검지+중지 발사" };
         public bool GestureEnabled { get; private set; }
-        private readonly int[] m_GesturePreset = { 0, 1, 4, 12 }; // firefly/flame/starlight/frost
+        // firefly/flame/starlight/frost/spark
+        private readonly int[] m_GesturePreset = { 0, 1, 4, 12, 6 };
         public string LastGesture { get; private set; } = "없음";
-        private int m_GestureCandidate = -1;
-        private int m_GestureCandidateCount;
-        private int m_GestureActive = -1;
+        // Per-hand gesture state (0 = left, 1 = right): the left
+        // hand is partly hidden behind the palette, so gestures
+        // must work from either hand, and both at once.
+        private readonly int[] m_GestureCandidate = { -1, -1 };
+        private readonly int[] m_GestureCandidateCount = new int[2];
+        private readonly int[] m_GestureActive = { -1, -1 };
         private float m_GestureCooldownUntil;
         private float m_NextGestureCheck;
-        // Held gesture driving continuous particle motion:
+        // Held gesture driving continuous particle motion, per hand:
         // fist = swirl+gather to palm, open = ring spread,
-        // point = missile/laser stream along the index finger.
-        private int m_GestureHeld = -1;
-        private Vector3 m_GesturePalmWorld;
-        private Vector3 m_GestureIndexTipWorld;
-        private Vector3 m_GesturePointDir = Vector3.forward;
-        private float m_GestureEmitAccum;
+        // index only = particles hover above the fingertip,
+        // index+middle = long-range laser stream.
+        private readonly int[] m_GestureHeld = { -1, -1 };
+        private readonly Vector3[] m_GesturePalmWorld = new Vector3[2];
+        private readonly Vector3[] m_GestureIndexTipWorld = new Vector3[2];
+        private readonly Vector3[] m_GesturePointDir =
+            { Vector3.forward, Vector3.forward };
+        private readonly float[] m_GestureEmitAccum = new float[2];
         public void ToggleGesture()
         {
             GestureEnabled = !GestureEnabled;
-            m_GestureCandidate = -1; m_GestureActive = -1;
+            for (int i = 0; i < 2; i++)
+            {
+                m_GestureCandidate[i] = -1;
+                m_GestureActive[i] = -1;
+                m_GestureHeld[i] = -1;
+            }
             Status = GestureEnabled
-                ? "제스처 켜짐: 핀치/주먹/손펴기/검지로 프리셋 전환"
+                ? "제스처 켜짐 (양손): 검지만=띄우기, 검지+중지=레이저 발사"
                 : "제스처 꺼짐";
             StateChanged?.Invoke();
         }
         public void CycleGesturePreset(int gesture)
         {
-            if (gesture < 0 || gesture > 3) return;
+            if (gesture < 0 || gesture >= GestureLabels.Length) return;
             m_GesturePreset[gesture] =
                 (m_GesturePreset[gesture] + 1) % PresetLabels.Length;
             StateChanged?.Invoke();
@@ -143,7 +155,8 @@ namespace TiltBrush
             return true;
         }
 
-        // -1 none, else 0 pinch / 1 fist / 2 open / 3 point.
+        // -1 none, else 0 pinch / 1 fist / 2 open /
+        // 3 index only (hover) / 4 index+middle (laser).
         private int ClassifyGesture(XRHand hand, out Vector3 palmWorld,
             out Vector3 indexTipWorld, out Vector3 pointDir)
         {
@@ -159,20 +172,29 @@ namespace TiltBrush
                 !TryJoint(hand, XRHandJointID.RingTip, out Vector3 ring) ||
                 !TryJoint(hand, XRHandJointID.LittleTip, out Vector3 little))
                 return -1;
-            indexTipWorld = TrackingToWorld(index);
+            indexTipWorld = TrackingToWorld((index + middle) * 0.5f);
+            Vector3 dirSum = Vector3.zero;
             if (TryJoint(hand, XRHandJointID.IndexProximal, out Vector3 prox))
-            {
-                Vector3 d = TrackingToWorld(index) - TrackingToWorld(prox);
-                if (d.sqrMagnitude > 0.0001f) pointDir = d.normalized;
-            }
+                dirSum += TrackingToWorld(index) - TrackingToWorld(prox);
+            if (TryJoint(hand, XRHandJointID.MiddleProximal, out Vector3 mprox))
+                dirSum += TrackingToWorld(middle) - TrackingToWorld(mprox);
+            if (dirSum.sqrMagnitude > 0.0001f) pointDir = dirSum.normalized;
             float dIndex = Vector3.Distance(index, palm);
             float dMiddle = Vector3.Distance(middle, palm);
             float dRing = Vector3.Distance(ring, palm);
             float dLittle = Vector3.Distance(little, palm);
             if (Vector3.Distance(thumb, index) < 0.028f) return 0; // pinch
             bool indexOut = dIndex > 0.085f;
+            bool middleOut = dMiddle > 0.085f;
             bool othersCurled = dMiddle < 0.06f && dRing < 0.06f && dLittle < 0.06f;
-            if (indexOut && othersCurled) return 3; // point
+            // Index+middle extended together, ring/little curled: fire.
+            if (indexOut && middleOut && dRing < 0.065f && dLittle < 0.065f)
+                return 4; // laser
+            if (indexOut && othersCurled)
+            {
+                indexTipWorld = TrackingToWorld(index);
+                return 3; // index only: hover above the fingertip
+            }
             if (dIndex < 0.06f && othersCurled) return 1; // fist
             if (dIndex > 0.085f && dMiddle > 0.085f &&
                 dRing > 0.08f && dLittle > 0.07f) return 2; // open
@@ -181,47 +203,59 @@ namespace TiltBrush
 
         private void CheckGestures()
         {
-            if (!GestureEnabled || !IsOn) { m_GestureHeld = -1; return; }
+            if (!GestureEnabled || !IsOn)
+            {
+                m_GestureHeld[0] = m_GestureHeld[1] = -1;
+                return;
+            }
             if (Time.time < m_NextGestureCheck) return;
             m_NextGestureCheck = Time.time + 0.08f;
             EnsureHandSubsystem();
-            int found = -1;
-            Vector3 palmWorld = Vector3.zero, tipWorld = Vector3.zero;
-            Vector3 pointDir = Vector3.forward;
-            if (m_Hands != null && m_Hands.running)
+            // Both hands independently: left is partly behind the
+            // palette, so either hand (or both) must drive gestures.
+            for (int side = 0; side < 2; side++)
             {
-                found = ClassifyGesture(m_Hands.leftHand, out palmWorld,
-                    out tipWorld, out pointDir);
-                if (found < 0)
-                    found = ClassifyGesture(m_Hands.rightHand, out palmWorld,
-                        out tipWorld, out pointDir);
-            }
-            if (found >= 0)
-            {
-                m_GesturePalmWorld = palmWorld;
-                m_GestureIndexTipWorld = tipWorld;
-                m_GesturePointDir = pointDir;
-            }
-            if (found != m_GestureCandidate)
-            {
-                m_GestureCandidate = found;
-                m_GestureCandidateCount = 1;
-                if (found < 0) { m_GestureActive = -1; m_GestureHeld = -1; }
-                return;
-            }
-            m_GestureCandidateCount++;
-            if (found < 0 || m_GestureCandidateCount < 2) return;
-            m_GestureHeld = found; // continuous motion while held
-            if (m_GestureActive != found &&
-                Time.time >= m_GestureCooldownUntil)
-            {
-                m_GestureActive = found;
-                m_GestureCooldownUntil = Time.time + 0.8f;
-                LastGesture = GestureLabels[found];
-                SetPreset((TouchFxPreset)m_GesturePreset[found]);
-                if (found == 2) RingBurst(palmWorld);       // open: ring
-                else if (found == 0) Burst(palmWorld, 90, 0.9f); // pinch
-                StateChanged?.Invoke();
+                int found = -1;
+                Vector3 palmWorld = Vector3.zero, tipWorld = Vector3.zero;
+                Vector3 pointDir = Vector3.forward;
+                if (m_Hands != null && m_Hands.running)
+                {
+                    found = ClassifyGesture(
+                        side == 0 ? m_Hands.leftHand : m_Hands.rightHand,
+                        out palmWorld, out tipWorld, out pointDir);
+                }
+                if (found >= 0)
+                {
+                    m_GesturePalmWorld[side] = palmWorld;
+                    m_GestureIndexTipWorld[side] = tipWorld;
+                    m_GesturePointDir[side] = pointDir;
+                }
+                if (found != m_GestureCandidate[side])
+                {
+                    m_GestureCandidate[side] = found;
+                    m_GestureCandidateCount[side] = 1;
+                    if (found < 0)
+                    {
+                        m_GestureActive[side] = -1;
+                        m_GestureHeld[side] = -1;
+                    }
+                    continue;
+                }
+                m_GestureCandidateCount[side]++;
+                if (found < 0 || m_GestureCandidateCount[side] < 2) continue;
+                m_GestureHeld[side] = found; // continuous motion while held
+                if (m_GestureActive[side] != found &&
+                    Time.time >= m_GestureCooldownUntil)
+                {
+                    m_GestureActive[side] = found;
+                    m_GestureCooldownUntil = Time.time + 0.8f;
+                    LastGesture = (side == 0 ? "왼손 " : "오른손 ") +
+                        GestureLabels[found];
+                    SetPreset((TouchFxPreset)m_GesturePreset[found]);
+                    if (found == 2) RingBurst(palmWorld);       // open: ring
+                    else if (found == 0) Burst(palmWorld, 90, 0.9f); // pinch
+                    StateChanged?.Invoke();
+                }
             }
         }
 
@@ -250,62 +284,101 @@ namespace TiltBrush
             }
         }
 
-        // Continuous gesture emission, called every frame:
-        // fist feeds a swirl around the palm, point fires a
-        // missile/laser stream from the index fingertip that
-        // fades over its lifetime (color-over-lifetime alpha).
+        // Continuous gesture emission, called every frame, per hand:
+        // fist feeds a swirl around the palm; index only keeps a
+        // hovering cluster above the fingertip (no firing);
+        // index+middle fires a long-range laser stream.
         private void EmitGestureMotion(float dt)
         {
-            if (!GestureEnabled || m_GestureHeld < 0) return;
+            if (!GestureEnabled) return;
             var def = Def(Preset);
-            if (m_GestureHeld == 1) // fist: orbit feed
+            for (int side = 0; side < 2; side++)
             {
-                m_GestureEmitAccum += 160f * RateScale * dt;
-                int count = Mathf.FloorToInt(m_GestureEmitAccum);
-                m_GestureEmitAccum -= count;
-                Camera cam = App.VrSdk != null ? App.VrSdk.GetVrCamera() : Camera.main;
-                Vector3 right = cam != null ? cam.transform.right : Vector3.right;
-                Vector3 up = cam != null ? cam.transform.up : Vector3.up;
-                for (int i = 0; i < count; i++)
+                int held = m_GestureHeld[side];
+                if (held < 0) continue;
+                if (held == 1) // fist: orbit feed
                 {
-                    float a = UnityEngine.Random.value * Mathf.PI * 2f;
-                    Vector3 radial = right * Mathf.Cos(a) + up * Mathf.Sin(a);
-                    Vector3 tangent = Vector3.Cross(
-                        cam != null ? cam.transform.forward : Vector3.forward,
-                        radial).normalized;
-                    var ep = new ParticleSystem.EmitParams
+                    m_GestureEmitAccum[side] += 160f * RateScale * dt;
+                    int count = Mathf.FloorToInt(m_GestureEmitAccum[side]);
+                    m_GestureEmitAccum[side] -= count;
+                    Camera cam = App.VrSdk != null ? App.VrSdk.GetVrCamera() : Camera.main;
+                    Vector3 right = cam != null ? cam.transform.right : Vector3.right;
+                    Vector3 up = cam != null ? cam.transform.up : Vector3.up;
+                    for (int i = 0; i < count; i++)
                     {
-                        position = m_GesturePalmWorld + radial * 0.28f,
-                        velocity = tangent * 1.1f - radial * 0.55f,
-                        startLifetime = def.Life * UnityEngine.Random.Range(0.7f, 1.2f),
-                        startSize = def.Size * SizeScale *
-                            UnityEngine.Random.Range(0.7f, 1.4f),
-                        startColor = def.Colors[
-                            UnityEngine.Random.Range(0, def.Colors.Length)],
-                    };
-                    m_Ps.Emit(ep, 1);
+                        float a = UnityEngine.Random.value * Mathf.PI * 2f;
+                        Vector3 radial = right * Mathf.Cos(a) + up * Mathf.Sin(a);
+                        Vector3 tangent = Vector3.Cross(
+                            cam != null ? cam.transform.forward : Vector3.forward,
+                            radial).normalized;
+                        var ep = new ParticleSystem.EmitParams
+                        {
+                            position = m_GesturePalmWorld[side] + radial * 0.28f,
+                            velocity = tangent * 1.1f - radial * 0.55f,
+                            startLifetime = def.Life * UnityEngine.Random.Range(0.7f, 1.2f),
+                            startSize = def.Size * SizeScale *
+                                UnityEngine.Random.Range(0.7f, 1.4f),
+                            startColor = def.Colors[
+                                UnityEngine.Random.Range(0, def.Colors.Length)],
+                        };
+                        m_Ps.Emit(ep, 1);
+                    }
                 }
-            }
-            else if (m_GestureHeld == 3) // point: laser stream
-            {
-                m_GestureEmitAccum += 260f * RateScale * dt;
-                int count = Mathf.FloorToInt(m_GestureEmitAccum);
-                m_GestureEmitAccum -= count;
-                for (int i = 0; i < count; i++)
+                else if (held == 3) // index only: hover above fingertip
                 {
-                    var ep = new ParticleSystem.EmitParams
+                    m_GestureEmitAccum[side] += 150f * RateScale * dt;
+                    int count = Mathf.FloorToInt(m_GestureEmitAccum[side]);
+                    m_GestureEmitAccum[side] -= count;
+                    Vector3 center = m_GestureIndexTipWorld[side] +
+                        Vector3.up * 0.055f;
+                    for (int i = 0; i < count; i++)
                     {
-                        position = m_GestureIndexTipWorld +
-                            UnityEngine.Random.insideUnitSphere * 0.008f,
-                        velocity = m_GesturePointDir *
-                            UnityEngine.Random.Range(2.6f, 3.4f),
-                        startLifetime = UnityEngine.Random.Range(0.5f, 0.9f),
-                        startSize = def.Size * SizeScale * 0.8f *
-                            UnityEngine.Random.Range(0.7f, 1.3f),
-                        startColor = def.Colors[
-                            UnityEngine.Random.Range(0, def.Colors.Length)],
-                    };
-                    m_Ps.Emit(ep, 1);
+                        float a = UnityEngine.Random.value * Mathf.PI * 2f;
+                        float r = UnityEngine.Random.Range(0.01f, 0.04f);
+                        Vector3 offset = new Vector3(
+                            Mathf.Cos(a) * r,
+                            UnityEngine.Random.Range(-0.012f, 0.03f),
+                            Mathf.Sin(a) * r);
+                        Vector3 tangent = new Vector3(
+                            -Mathf.Sin(a), 0f, Mathf.Cos(a));
+                        var ep = new ParticleSystem.EmitParams
+                        {
+                            position = center + offset,
+                            velocity = tangent * 0.22f + Vector3.up * 0.03f,
+                            startLifetime = UnityEngine.Random.Range(0.5f, 0.95f),
+                            startSize = def.Size * SizeScale * 0.85f *
+                                UnityEngine.Random.Range(0.7f, 1.3f),
+                            startColor = def.Colors[
+                                UnityEngine.Random.Range(0, def.Colors.Length)],
+                        };
+                        m_Ps.Emit(ep, 1);
+                    }
+                }
+                else if (held == 4) // index+middle: laser, long range
+                {
+                    // ~7.5 m/s for ~1.15 s reaches roughly 8 m,
+                    // about 3x the old single-finger stream.
+                    m_GestureEmitAccum[side] += 650f * RateScale * dt;
+                    int count = Mathf.Min(
+                        Mathf.FloorToInt(m_GestureEmitAccum[side]), 60);
+                    m_GestureEmitAccum[side] -= count;
+                    for (int i = 0; i < count; i++)
+                    {
+                        Color c = def.Colors[
+                            UnityEngine.Random.Range(0, def.Colors.Length)];
+                        var ep = new ParticleSystem.EmitParams
+                        {
+                            position = m_GestureIndexTipWorld[side] +
+                                UnityEngine.Random.insideUnitSphere * 0.006f,
+                            velocity = m_GesturePointDir[side] *
+                                UnityEngine.Random.Range(6.8f, 8.2f),
+                            startLifetime = UnityEngine.Random.Range(0.95f, 1.25f),
+                            startSize = def.Size * SizeScale * 0.55f *
+                                UnityEngine.Random.Range(0.7f, 1.2f),
+                            startColor = Color.Lerp(c, Color.white, 0.35f),
+                        };
+                        m_Ps.Emit(ep, 1);
+                    }
                 }
             }
         }
@@ -376,6 +449,20 @@ namespace TiltBrush
         private int m_WatchdogRestarts;
         private float m_MlEmptySince = -1f;
         public bool MlEmptyFallback { get; private set; }
+        // Frame brightness (sampled mean luma 0-255, camera thread):
+        // frames flowing but near-black means passthrough is off or
+        // the wrong camera was opened -- indistinguishable from
+        // "person not detected" without this number.
+        private volatile float m_LumaMean = -1f;
+        private float m_BlackSince = -1f;
+        private int m_CamIdOverride = -1; // >=0: cycle to this id index
+        private float m_LastPermRequest = -100f;
+        // Head-locked diagnosis HUD, shown only in person modes so
+        // the numbers are readable while looking at the person, not
+        // only on the palette face behind the left hand.
+        private GameObject m_Hud;
+        private TextMeshPro m_HudText;
+        private float m_NextHudUpdate;
 
         // ML segmentation: latest YUV frame copied by the camera
         // thread, inference on a worker thread, mask read on main.
@@ -440,28 +527,31 @@ namespace TiltBrush
             m_LastFrameTicks != 0 &&
             DateTime.UtcNow.Ticks - m_LastFrameTicks < TimeSpan.TicksPerSecond;
 
-        // One-glance diagnosis for the panel status area. Never empty.
+        // One-glance diagnosis for the panel + HUD. Never empty.
+        // Numbers first, ASCII labels: readable at a glance and
+        // copyable into a report exactly as shown.
         public string DiagStatus
         {
             get
             {
-                string frameAge = m_LastFrameTicks == 0 ? "없음"
-                    : $"{(DateTime.UtcNow.Ticks - m_LastFrameTicks) / (double)TimeSpan.TicksPerSecond:0.0}초 전";
+                string frameAge = m_LastFrameTicks == 0 ? "none"
+                    : $"{(DateTime.UtcNow.Ticks - m_LastFrameTicks) / (double)TimeSpan.TicksPerSecond:0.0}s";
                 string line1 = Target == TouchFxTarget.Hands
                     ? HandState
-                    : $"인물 덩어리 {MotionBlobCount}개 · 프레임 {m_FrameCount} ({frameAge})";
+                    : $"PERSON blobs={MotionBlobCount} frames={m_FrameCount} age={frameAge} luma={(m_LumaMean < 0 ? "-" : m_LumaMean.ToString("0"))}" +
+                      (m_LumaMean >= 0 && m_LumaMean < 3f
+                          ? " BLACK(passthrough?)" : "");
                 string line2 =
-                    $"권한 {m_PermState} · 카메라 {m_CamState}" +
-                    (m_WatchdogRestarts > 0 ? $" (재시작 {m_WatchdogRestarts}회)" : "") +
-                    (m_CamIds.Length > 0 ? $" [{m_CamIds}]" : "") +
+                    $"perm={m_PermState} cam=[{m_CamIds}] {m_CamState}" +
+                    (m_WatchdogRestarts > 0 ? $" restart={m_WatchdogRestarts}" : "") +
                     (m_ImgErrorCount > 0
-                        ? $" · 프레임오류 {m_ImgErrorCount} {m_ImgLastError}" : "") +
-                    (m_ImgNullCount > 0 ? $" · 빈프레임 {m_ImgNullCount}" : "");
+                        ? $" err={m_ImgErrorCount} {m_ImgLastError}" : "") +
+                    (m_ImgNullCount > 0 ? $" null={m_ImgNullCount}" : "");
                 string line3 = (!UseMlDetect
-                    ? "인식: 움직임 차분"
+                    ? "detect=MOTION"
                     : MlStatus + (MlEmptyFallback
-                        ? " · 마스크 비어 움직임 폴백 중" : "")) +
-                    (GestureEnabled ? $" · 제스처 {LastGesture}" : "");
+                        ? " +MOTION-fallback" : "")) +
+                    (GestureEnabled ? $" gesture={LastGesture}" : "");
                 return line1 + "\n" + line2 + "\n" + line3;
             }
         }
@@ -701,7 +791,8 @@ namespace TiltBrush
         {
             var def = Def(Preset);
             bool gestureForce = GestureEnabled &&
-                (m_GestureHeld == 1 || m_GestureHeld == 2);
+                (m_GestureHeld[0] == 1 || m_GestureHeld[0] == 2 ||
+                 m_GestureHeld[1] == 1 || m_GestureHeld[1] == 2);
             if (!gestureForce && def.Curl <= 0f && def.Vortex <= 0f &&
                 def.Gravity == 0f && def.Drag <= 0f)
                 return;
@@ -741,12 +832,15 @@ namespace TiltBrush
                 vel.y += def.Gravity * dt;
                 if (gestureForce)
                 {
-                    Vector3 toPalm = m_GesturePalmWorld - pos;
-                    float dist = toPalm.magnitude;
-                    if (dist > 0.02f && dist < 0.9f)
+                    for (int side = 0; side < 2; side++)
                     {
+                        int held = m_GestureHeld[side];
+                        if (held != 1 && held != 2) continue;
+                        Vector3 toPalm = m_GesturePalmWorld[side] - pos;
+                        float dist = toPalm.magnitude;
+                        if (dist <= 0.02f || dist >= 0.9f) continue;
                         Vector3 dir = toPalm / dist;
-                        if (m_GestureHeld == 1)
+                        if (held == 1)
                         {
                             // Fist: swirl around + gather to centre.
                             Vector3 tangent = Vector3.Cross(
@@ -920,6 +1014,8 @@ namespace TiltBrush
         public void RestartPca()
         {
             m_WatchdogRestarts = 0;
+            m_CamIdOverride = -1;
+            m_BlackSince = -1f;
             m_CamState = "수동 재시작";
             StopPcaCamera();
             ProbePca(requestPermission: true);
@@ -936,6 +1032,7 @@ namespace TiltBrush
                 PcaStatus = "PCA: 카메라 권한 없음\n권한 창이 뜨면 허용해 주세요";
                 if (requestPermission)
                 {
+                    m_LastPermRequest = Time.time;
                     var cb = new PermissionCallbacks();
                     cb.PermissionGranted += _ =>
                     {
@@ -1020,10 +1117,40 @@ namespace TiltBrush
                     allIds = string.Join(",", ids);
                     if (ids.Length == 0)
                         throw new Exception("카메라 목록이 비어 있음 (패스스루 켜짐/권한 확인)");
-                    // Quest 3 passthrough RGB cameras are typically 50/51;
-                    // prefer 50, else first id. The status line shows which.
-                    chosenId = Array.IndexOf(ids, "50") >= 0 ? "50" : ids[0];
-                    m_CamIds = allIds + "→" + chosenId;
+                    // Identify the passthrough RGB camera by Meta's
+                    // vendor tags (camera_source=0, position 0=left)
+                    // instead of guessing an id: the id list also
+                    // contains non-passthrough cameras, and opening
+                    // one of those yields black frames forever.
+                    // Fallback: id 50 (Quest 3 left RGB), else first.
+                    // The watchdog can force-cycle ids on black frames.
+                    chosenId = null;
+                    string tagInfo = "";
+                    if (m_CamIdOverride >= 0)
+                    {
+                        chosenId = ids[m_CamIdOverride % ids.Length];
+                        tagInfo = "cycle";
+                    }
+                    else
+                    {
+                        string sourceOnly = null;
+                        foreach (string id in ids)
+                        {
+                            int source = ReadVendorTag(mgr, id,
+                                "com.meta.extra_metadata.camera_source");
+                            int position = ReadVendorTag(mgr, id,
+                                "com.meta.extra_metadata.position");
+                            tagInfo += $"{id}:s{source}p{position} ";
+                            if (source == 0 && position == 0) chosenId = id;
+                            else if (source == 0 && sourceOnly == null)
+                                sourceOnly = id;
+                        }
+                        if (chosenId == null) chosenId = sourceOnly;
+                        if (chosenId == null)
+                            chosenId = Array.IndexOf(ids, "50") >= 0
+                                ? "50" : ids[0];
+                    }
+                    m_CamIds = allIds + "->" + chosenId + " " + tagInfo.Trim();
                     PcaStatus = $"PCA: 카메라 [{allIds}] 중 {chosenId} 여는 중...";
                     mgr.Call("openCamera", chosenId, new DeviceCallback(this), m_CamHandler);
                 }
@@ -1036,6 +1163,27 @@ namespace TiltBrush
                     "\n패스스루가 켜져 있는지 확인해 주세요";
                 StopPcaCamera();
             }
+        }
+
+        // Meta vendor tag from CameraCharacteristics by name.
+        // Returns -999 when unreadable (older OS / not a Meta tag).
+        private static int ReadVendorTag(AndroidJavaObject mgr,
+            string cameraId, string tagName)
+        {
+            try
+            {
+                using (var chars = mgr.Call<AndroidJavaObject>(
+                           "getCameraCharacteristics", cameraId))
+                using (var intClass = new AndroidJavaClass("java.lang.Integer"))
+                using (var key = new AndroidJavaObject(
+                           "android.hardware.camera2.CameraCharacteristics$Key",
+                           tagName, intClass))
+                using (var value = chars.Call<AndroidJavaObject>("get", key))
+                {
+                    return value != null ? value.Call<int>("intValue") : -998;
+                }
+            }
+            catch { return -999; }
         }
 
         private class DeviceCallback : AndroidJavaProxy
@@ -1191,6 +1339,20 @@ namespace TiltBrush
                         }
                     }
                 }
+                // Sampled mean luma for the black-frame diagnosis.
+                {
+                    long sum = 0; int n = 0;
+                    for (int y = 0; y < height; y += 16)
+                    {
+                        int rowOff = y * yStride;
+                        for (int x = 0; x < width; x += 16)
+                        {
+                            int idx = rowOff + x * yPixel;
+                            if (idx < yPlane.Length) { sum += yPlane[idx]; n++; }
+                        }
+                    }
+                    if (n > 0) m_LumaMean = sum / (float)n;
+                }
                 if (UseMlDetect && Target != TouchFxTarget.Hands)
                 {
                     int chromaH = (height + 1) / 2;
@@ -1268,7 +1430,11 @@ namespace TiltBrush
                 // A fresh-but-empty mask must not block the motion
                 // fallback forever: if ML sees nobody for 2 s while
                 // frames flow, run motion too and use its blobs.
-                if (m_Segmenter.MaskCoverage < 0.003f)
+                // Same for a mask covering nearly the whole frame
+                // (wrong threshold / wrong camera): its boundary is
+                // the frame edge, never the person.
+                if (m_Segmenter.MaskCoverage < 0.003f ||
+                    m_Segmenter.MaskCoverage > 0.85f)
                 {
                     if (m_MlEmptySince < 0f) m_MlEmptySince = Time.time;
                     if (Time.time - m_MlEmptySince > 2f)
@@ -1315,7 +1481,7 @@ namespace TiltBrush
                 for (int gx = 0; gx < GridW; gx++)
                 {
                     int mx = gx * S / GridW;
-                    mask[gy * GridW + gx] = m_MaskCopy[my * S + mx] > 0f; // logit
+                    mask[gy * GridW + gx] = m_MaskCopy[my * S + mx] > 0.5f; // probability
                 }
             }
             // A person blob on this grid is at least a few dozen cells;
@@ -1522,8 +1688,34 @@ namespace TiltBrush
                 m_WatchdogRestarts++;
                 m_CamState = $"프레임 없음·재시작 {m_WatchdogRestarts}회";
                 StopPcaCamera();
-                ProbePca(requestPermission: false);
+                // Re-ask for permission at most every 30 s: the old
+                // watchdog never re-asked, so one missed/denied
+                // dialog left person mode dead until reinstall.
+                ProbePca(requestPermission:
+                    Time.time - m_LastPermRequest > 30f);
             }
+            // Black-frame watchdog: frames flow but stay near-black
+            // (passthrough off, or a non-passthrough camera opened).
+            // Cycle to the next camera id and restart.
+            if (IsOn && Target != TouchFxTarget.Hands &&
+                PcaFramesFlowing && m_LumaMean >= 0f && m_LumaMean < 3f)
+            {
+                if (m_BlackSince < 0f) m_BlackSince = Time.time;
+                else if (Time.time - m_BlackSince > 4f &&
+                         Time.time - m_LastWatchdogRestart > 5f)
+                {
+                    m_BlackSince = -1f;
+                    m_LastWatchdogRestart = Time.time;
+                    m_WatchdogRestarts++;
+                    m_CamIdOverride = m_CamIdOverride < 0
+                        ? 0 : m_CamIdOverride + 1;
+                    m_CamState = $"검은 프레임·카메라 교체 {m_CamIdOverride}";
+                    StopPcaCamera();
+                    ProbePca(requestPermission: false);
+                }
+            }
+            else m_BlackSince = -1f;
+            UpdateHud();
             if (!IsOn || m_Ps == null) return;
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
             if (dt <= 0f) return;
@@ -1644,6 +1836,59 @@ namespace TiltBrush
                 foreach (var c in m_EmitterCenters) Burst(c, 90, 0.9f);
             m_PrevAudio = audio;
             ApplyOperators(dt);
+        }
+
+        // Head-locked diagnosis strip at the bottom of the view,
+        // person modes only. The palette status sits behind the
+        // left hand; this is readable while looking at the person.
+        private void UpdateHud()
+        {
+            bool show = IsOn && Target != TouchFxTarget.Hands;
+            Camera cam = App.VrSdk != null
+                ? App.VrSdk.GetVrCamera() : Camera.main;
+            if (!show || cam == null)
+            {
+                if (m_Hud != null && m_Hud.activeSelf) m_Hud.SetActive(false);
+                return;
+            }
+            if (m_Hud == null)
+            {
+                m_Hud = new GameObject("TouchFxDiagHud");
+                var quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                quad.name = "HudBackground";
+                Destroy(quad.GetComponent<Collider>());
+                quad.transform.SetParent(m_Hud.transform, false);
+                quad.transform.localPosition = new Vector3(0f, 0f, 0.012f);
+                quad.transform.localScale = new Vector3(1.58f, 0.42f, 1f);
+                Shader sh = Shader.Find("Sprites/Default") ??
+                    Shader.Find("Unlit/Color");
+                var mat = new Material(sh)
+                {
+                    color = new Color(0f, 0f, 0.05f, 0.62f),
+                };
+                quad.GetComponent<MeshRenderer>().material = mat;
+                var textGo = new GameObject("HudText");
+                textGo.transform.SetParent(m_Hud.transform, false);
+                m_HudText = textGo.AddComponent<TextMeshPro>();
+                m_HudText.fontSize = 0.052f;
+                m_HudText.alignment = TextAlignmentOptions.Center;
+                m_HudText.verticalAlignment = VerticalAlignmentOptions.Middle;
+                m_HudText.color = Color.white;
+                m_HudText.textWrappingMode = TextWrappingModes.Normal;
+                var rect = m_HudText.rectTransform;
+                rect.sizeDelta = new Vector2(1.52f, 0.40f);
+            }
+            if (m_Hud.transform.parent != cam.transform)
+                m_Hud.transform.SetParent(cam.transform, false);
+            m_Hud.transform.localPosition = new Vector3(0f, -0.42f, 1.35f);
+            m_Hud.transform.localRotation = Quaternion.identity;
+            m_Hud.transform.localScale = Vector3.one;
+            if (!m_Hud.activeSelf) m_Hud.SetActive(true);
+            if (Time.time >= m_NextHudUpdate)
+            {
+                m_NextHudUpdate = Time.time + 0.5f;
+                m_HudText.text = DiagStatus;
+            }
         }
 
         private void EmitOne(Vector3 pos, PresetDef def, float sizeBoost, float follow, float alphaScale = 1f, Vector3 outward = default)

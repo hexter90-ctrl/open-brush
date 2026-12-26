@@ -157,15 +157,18 @@ namespace TiltBrush
                 LastInferenceMs = (float)sw.Elapsed.TotalMilliseconds;
                 Marshal.Copy(m_OutputAddr, m_Output, 0, m_Output.Length);
 #endif
-                // Output is a logit (sigmoid applied by the MediaPipe
-                // graph, not in the model), so person = logit > 0
-                // (probability > 0.5). The old > 0.5 cut silently
-                // dropped weak-but-real people.
+                // Output is already a sigmoid probability in [0,1]
+                // (the activation is baked into this model), so
+                // person = probability > 0.5. touchfx6 treated it as
+                // a logit and cut at > 0, which made nearly the whole
+                // frame "person": the blob was the full grid, its
+                // boundary was the frame edge, and no particles ever
+                // landed on the actual person.
                 int person = 0;
                 float max = float.MinValue;
                 for (int i = 0; i < m_Output.Length; i++)
                 {
-                    if (m_Output[i] > 0f) person++;
+                    if (m_Output[i] > 0.5f) person++;
                     if (m_Output[i] > max) max = m_Output[i];
                 }
                 MaskCoverage = person / (float)m_Output.Length;

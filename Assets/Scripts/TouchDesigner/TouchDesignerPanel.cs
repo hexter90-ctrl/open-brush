@@ -129,20 +129,20 @@ namespace TiltBrush
 
             // Page 4: hand gestures -> preset mapping (opt-in, OFF)
             m_GestureOnButton = CreateButton(parent, "제스처 입력 OFF",
-                "주먹=소용돌이 모임, 손펴기=원 펼침, 검지=레이저 발사",
+                "양손 가능. 검지만=띄우기, 검지+중지=레이저 발사",
                 SketchControlsScript.GlobalCommands.TouchFxGesture, -1,
                 new Vector3(0f, 0.58f, z), wide);
             AddToPage(3, m_GestureOnButton);
-            AddToPage(3, CreateButton(parent, "기본은 손 따라다니기 · 행을 누르면 프리셋 변경",
+            AddToPage(3, CreateButton(parent, "검지만=위에 띄우기 · 검지+중지=발사 · 행 누르면 프리셋 변경",
                 "제스처별 효과 매핑 선택", Cmd, -1,
                 new Vector3(0f, 0.38f, z), wide));
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < TouchParticleManager.GestureLabels.Length; i++)
             {
                 var b = CreateButton(parent,
                     TouchParticleManager.GestureLabels[i],
                     "이 제스처의 프리셋 바꾸기",
                     SketchControlsScript.GlobalCommands.TouchFxGestureMap, i,
-                    new Vector3(0f, 0.18f - i * 0.20f, z), wide);
+                    new Vector3(0f, 0.20f - i * 0.155f, z), wide);
                 m_GestureButtons.Add(b); AddToPage(3, b);
             }
 
@@ -161,14 +161,14 @@ namespace TiltBrush
             // read as blank on the headset. Never empty: seeded here
             // and set first in RefreshState.
             m_StatusButton = CreateButton(parent, "상태: 대기 중",
-                "진단 상태", Cmd, -1,
-                new Vector3(0f, -0.70f, z), new Vector3(1.95f, 0.85f, 1f));
+                "진단 상태 (인물 모드에서는 시야 아래에도 표시)", Cmd, -1,
+                new Vector3(0f, -0.68f, z), new Vector3(2.0f, 0.95f, 1f));
             m_StatusButton.m_ColorSelected = new Color(0.05f, 0.25f, 0.35f, 0.95f);
             m_StatusButton.SetButtonSelected(true);
             var text = m_StatusButton.GetComponentInChildren<TextMeshPro>();
             if (text != null)
             {
-                text.fontSize = 6.5f;
+                text.fontSize = 7.5f;
                 text.textWrappingMode = TextWrappingModes.Normal;
                 text.color = Color.white;
             }
