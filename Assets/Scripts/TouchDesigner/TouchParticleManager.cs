@@ -99,8 +99,9 @@ namespace TiltBrush
         private float m_PrevAudio;
 
         // PCA motion grid (written by camera thread, read on main thread).
-        private const int GridW = 64;
-        private const int GridH = 48;
+        // 160x120 outline grid (was 64x48): finer silhouette edge detail.
+        private const int GridW = 160;
+        private const int GridH = 120;
         private readonly byte[] m_Grid = new byte[GridW * GridH];
         private readonly object m_GridLock = new object();
         private readonly float[] m_Background = new float[GridW * GridH];
@@ -737,7 +738,7 @@ namespace TiltBrush
             for (int i = 0; i < snapshot.Length; i++)
             {
                 float diff = Mathf.Abs(snapshot[i] - m_Background[i]);
-                if (diff > 28f) motion++;
+                if (diff > 18f) motion++;
             }
             // Whole frame changing = headset moving, not people.
             bool cameraMoving = motion > snapshot.Length * 0.6f;
@@ -745,8 +746,8 @@ namespace TiltBrush
             for (int i = 0; i < snapshot.Length; i++)
             {
                 float diff = Mathf.Abs(snapshot[i] - m_Background[i]);
-                mask[i] = !cameraMoving && diff > 28f;
-                float alpha = cameraMoving ? 0.2f : (diff > 28f ? 0.004f : 0.03f);
+                mask[i] = !cameraMoving && diff > 18f;
+                float alpha = cameraMoving ? 0.2f : (diff > 18f ? 0.002f : 0.03f);
                 m_Background[i] += (snapshot[i] - m_Background[i]) * alpha;
             }
             // Connected components (4-neighbour BFS) = one blob per
@@ -991,12 +992,13 @@ namespace TiltBrush
             ApplyOperators(dt);
         }
 
-        private void EmitOne(Vector3 pos, PresetDef def, float sizeBoost, float follow, float alphaScale = 1f)
+        private void EmitOne(Vector3 pos, PresetDef def, float sizeBoost, float follow, float alphaScale = 1f, Vector3 outward = default)
         {
             var ep = new ParticleSystem.EmitParams
             {
                 position = pos,
                 velocity = UnityEngine.Random.insideUnitSphere * def.Speed
+                    + outward
                     + Vector3.up * def.Rise
                     + (Mode != TouchFxMode.Audio
                         ? Vector3.up * follow * 0.2f : Vector3.zero),
@@ -1034,6 +1036,9 @@ namespace TiltBrush
                 // starve the others.
                 var blob = m_MotionBlobs[UnityEngine.Random.Range(0, m_MotionBlobs.Count)];
                 Vector2 cell = blob[UnityEngine.Random.Range(0, blob.Count)];
+                Vector2 centroid = Vector2.zero;
+                foreach (var c in blob) centroid += c;
+                centroid /= Mathf.Max(1, blob.Count);
                 // Cell (-1..1) -> camera ray. Image y grows downward,
                 // hence -cell.y. tan(FOV/2) approx for the PCA camera.
                 Vector3 dirLocal = new Vector3(cell.x * 0.47f, -cell.y * 0.36f, 1f);
@@ -1044,8 +1049,17 @@ namespace TiltBrush
                     m_PersonPlaneNormal) / denom;
                 if (t < 0.4f || t > 4f) continue;
                 Vector3 pos = origin + dir * t
-                    + UnityEngine.Random.insideUnitSphere * 0.02f;
-                EmitOne(pos, def, sizeBoost, 0.5f, 0.55f);
+                    + UnityEngine.Random.insideUnitSphere * 0.015f;
+                // Spread outward from the silhouette edge, away from the
+                // blob centre, so particles bloom around the person
+                // instead of covering them.
+                Vector2 outCell = cell - centroid;
+                Vector3 outward = (cam.transform.right * outCell.x
+                    - cam.transform.up * outCell.y);
+                outward = outward.sqrMagnitude > 0.0001f
+                    ? outward.normalized * UnityEngine.Random.Range(0.15f, 0.45f)
+                    : Vector3.zero;
+                EmitOne(pos, def, sizeBoost, 0.5f, 0.55f, outward);
             }
         }
 
