@@ -21,6 +21,7 @@ namespace TiltBrush
             { new List<GameObject>(), new List<GameObject>(), new List<GameObject>() };
         private TextOptionButton m_OnButton;
         private TextOptionButton m_PageLabel;
+        private TextOptionButton m_StyleButton;
         private TextOptionButton m_StatusButton;
         private bool m_Built;
         private static readonly string[] PageNames =
@@ -82,6 +83,12 @@ namespace TiltBrush
                     new Vector3(-0.57f + i * 0.57f, -0.18f, z), third);
                 m_TargetButtons.Add(b); AddToPage(0, b);
             }
+
+            m_StyleButton = CreateButton(parent, "인물 스타일: 윤곽선",
+                "윤곽선 퍼짐 / 점구름 아바타 전환",
+                SketchControlsScript.GlobalCommands.TouchFxPersonStyle, -1,
+                new Vector3(0f, -0.36f, z), wide);
+            AddToPage(0, m_StyleButton);
 
             // Page 2: presets only, bigger buttons
             var presetScale = new Vector3(0.55f, 0.85f, 1f);
@@ -180,6 +187,10 @@ namespace TiltBrush
                 foreach (var go in m_Pages[p])
                     if (go != null) go.SetActive(p == m.PanelPage);
             m_PageLabel.ButtonLabel = PageNames[m.PanelPage];
+            m_StyleButton.ButtonLabel = m.PersonStyle == TouchFxPersonStyle.Avatar
+                ? "인물 스타일: 점구름 아바타" : "인물 스타일: 윤곽선";
+            m_StyleButton.SetButtonSelected(
+                m.PersonStyle == TouchFxPersonStyle.Avatar);
             m_OnButton.ButtonLabel = m.IsOn ? "ON 켜짐 (드로잉 병행)" : "OFF 꺼짐";
             m_OnButton.SetButtonSelected(m.IsOn);
             for (int i = 0; i < m_PresetButtons.Count; i++)

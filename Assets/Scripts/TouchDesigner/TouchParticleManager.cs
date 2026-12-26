@@ -27,6 +27,11 @@ namespace TiltBrush
 {
     public enum TouchFxMode { Audio = 0, Follow = 1, Both = 2 }
     public enum TouchFxTarget { Hands = 0, Person = 1, All = 2 }
+    // A: particles spread outward from the silhouette outline.
+    // B: point-cloud avatar filling the whole body (Kinect/TD style).
+    // B is a PCA motion-mask approximation, NOT depth-camera capture:
+    // no true depth, still people fade, detail is mask resolution.
+    public enum TouchFxPersonStyle { Outline = 0, Avatar = 1 }
     public enum TouchFxPreset { Firefly = 0, Flame = 1, Smoke = 2, Confetti = 3, Starlight = 4, Droplet = 5, Spark = 6, Mist = 7, Aurora = 8, Vortex = 9, Snow = 10, IceCrystal = 11, Frost = 12, IceSpark = 13, Leaves = 14, Petal = 15, Comet = 16, Streamers = 17 }
 
     public class TouchParticleManager : MonoBehaviour
@@ -63,6 +68,16 @@ namespace TiltBrush
         public TouchFxMode Mode { get; private set; } = TouchFxMode.Both;
         public TouchFxTarget Target { get; private set; } = TouchFxTarget.Hands;
         public TouchFxPreset Preset { get; private set; } = TouchFxPreset.Firefly;
+        public TouchFxPersonStyle PersonStyle { get; private set; }
+        public void TogglePersonStyle()
+        {
+            PersonStyle = PersonStyle == TouchFxPersonStyle.Outline
+                ? TouchFxPersonStyle.Avatar : TouchFxPersonStyle.Outline;
+            Status = PersonStyle == TouchFxPersonStyle.Avatar
+                ? "점구름 아바타: 몸 전체를 점으로 채워요 (움직임 마스크 근사)"
+                : "윤곽선: 실루엣 가장자리에서 바깥으로 퍼져요";
+            StateChanged?.Invoke();
+        }
         public int PanelPage { get; private set; }
         public void ChangePanelPage(int delta)
         {
@@ -112,6 +127,7 @@ namespace TiltBrush
         // NOT instance segmentation -- people who overlap/touch merge
         // into one blob, and a still person fades into the background.
         private readonly List<List<Vector2>> m_MotionBlobs = new List<List<Vector2>>();
+        private readonly List<List<Vector2>> m_BlobCells = new List<List<Vector2>>();
         private float m_LastMotionProcess;
         private int m_FrameCount;
         private long m_LastFrameTicks;
@@ -528,7 +544,7 @@ namespace TiltBrush
 #endif
             m_LastFrameTicks = 0;
             m_MotionCells.Clear();
-            m_MotionBlobs.Clear();
+            m_MotionBlobs.Clear(); m_BlobCells.Clear();
             m_BackgroundInit = false;
         }
 
@@ -721,7 +737,7 @@ namespace TiltBrush
         // Main thread, ~15 Hz: background model + motion cells.
         private void ProcessMotion()
         {
-            if (!PcaFramesFlowing) { m_MotionCells.Clear(); m_MotionBlobs.Clear(); return; }
+            if (!PcaFramesFlowing) { m_MotionCells.Clear(); m_MotionBlobs.Clear(); m_BlobCells.Clear(); return; }
             if (Time.time - m_LastMotionProcess < 0.066f) return;
             m_LastMotionProcess = Time.time;
             byte[] snapshot;
@@ -733,7 +749,7 @@ namespace TiltBrush
                 return;
             }
             m_MotionCells.Clear();
-            m_MotionBlobs.Clear();
+            m_MotionBlobs.Clear(); m_BlobCells.Clear();
             int motion = 0;
             for (int i = 0; i < snapshot.Length; i++)
             {
@@ -758,6 +774,7 @@ namespace TiltBrush
             {
                 if (!mask[start] || visited[start]) continue;
                 var blob = new List<Vector2>();
+                var allCells = new List<Vector2>();
                 queue.Clear();
                 queue.Enqueue(start);
                 visited[start] = true;
@@ -769,6 +786,7 @@ namespace TiltBrush
                         gx / (float)(GridW - 1) * 2f - 1f,
                         gy / (float)(GridH - 1) * 2f - 1f);
                     m_MotionCells.Add(cell);
+                    allCells.Add(cell);
                     // Boundary only: a cell touching non-motion is on the
                     // outline. Interior cells never emit, so particles hug
                     // the silhouette edge instead of filling the person.
@@ -782,7 +800,10 @@ namespace TiltBrush
                     if (gy < GridH - 1 && mask[i + GridW] && !visited[i + GridW]) { visited[i + GridW] = true; queue.Enqueue(i + GridW); }
                 }
                 if (blob.Count >= 3 && m_MotionBlobs.Count < 8)
+                {
                     m_MotionBlobs.Add(blob);
+                    m_BlobCells.Add(allCells);
+                }
             }
         }
 
@@ -1022,20 +1043,24 @@ namespace TiltBrush
         private void EmitMotionSilhouette(Camera cam, PresetDef def,
             float audio, float dt)
         {
+            bool avatar = PersonStyle == TouchFxPersonStyle.Avatar;
             float drive = Mode == TouchFxMode.Follow
                 ? 1.2f : 0.7f + audio * 1.6f;
-            m_EmitAccum[3] += def.Rate * 1.6f * RateScale * drive * dt;
-            int count = Mathf.Min(Mathf.FloorToInt(m_EmitAccum[3]), 160);
+            m_EmitAccum[3] += def.Rate * (avatar ? 4.5f : 1.6f) * RateScale * drive * dt;
+            int count = Mathf.Min(Mathf.FloorToInt(m_EmitAccum[3]), avatar ? 320 : 160);
             if (count <= 0) return;
             m_EmitAccum[3] -= count;
-            float sizeBoost = (Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.2f) * 0.9f;
+            float sizeBoost = (Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.2f) * (avatar ? 0.45f : 0.9f);
             Vector3 origin = cam.transform.position;
             for (int i = 0; i < count; i++)
             {
                 // Equal share per blob so one big/close person does not
                 // starve the others.
-                var blob = m_MotionBlobs[UnityEngine.Random.Range(0, m_MotionBlobs.Count)];
-                Vector2 cell = blob[UnityEngine.Random.Range(0, blob.Count)];
+                int blobIdx = UnityEngine.Random.Range(0, m_MotionBlobs.Count);
+                var blob = m_MotionBlobs[blobIdx];
+                Vector2 cell = avatar && blobIdx < m_BlobCells.Count
+                    ? m_BlobCells[blobIdx][UnityEngine.Random.Range(0, m_BlobCells[blobIdx].Count)]
+                    : blob[UnityEngine.Random.Range(0, blob.Count)];
                 Vector2 centroid = Vector2.zero;
                 foreach (var c in blob) centroid += c;
                 centroid /= Mathf.Max(1, blob.Count);
@@ -1059,7 +1084,19 @@ namespace TiltBrush
                 outward = outward.sqrMagnitude > 0.0001f
                     ? outward.normalized * UnityEngine.Random.Range(0.15f, 0.45f)
                     : Vector3.zero;
-                EmitOne(pos, def, sizeBoost, 0.5f, 0.55f, outward);
+                if (avatar)
+                {
+                    // Pseudo-depth jitter only: PCA has no per-pixel depth
+                    // here, so the avatar is a flat point sheet with slight
+                    // thickness, not a true 3D body scan.
+                    pos += m_PersonPlaneNormal *
+                        (Mathf.Sin(cell.x * 37f + cell.y * 53f) * 0.05f);
+                    EmitOne(pos, def, sizeBoost, 0.5f, 0.9f, Vector3.zero);
+                }
+                else
+                {
+                    EmitOne(pos, def, sizeBoost, 0.5f, 0.55f, outward);
+                }
             }
         }
 
