@@ -129,11 +129,11 @@ namespace TiltBrush
 
             // Page 4: hand gestures -> preset mapping (opt-in, OFF)
             m_GestureOnButton = CreateButton(parent, "제스처 입력 OFF",
-                "핀치/주먹/손펴기/검지로 프리셋 전환",
+                "주먹=소용돌이 모임, 손펴기=원 펼침, 검지=레이저 발사",
                 SketchControlsScript.GlobalCommands.TouchFxGesture, -1,
                 new Vector3(0f, 0.58f, z), wide);
             AddToPage(3, m_GestureOnButton);
-            AddToPage(3, CreateButton(parent, "제스처를 누르면 프리셋이 바뀌어요",
+            AddToPage(3, CreateButton(parent, "기본은 손 따라다니기 · 행을 누르면 프리셋 변경",
                 "제스처별 효과 매핑 선택", Cmd, -1,
                 new Vector3(0f, 0.38f, z), wide));
             for (int i = 0; i < 4; i++)

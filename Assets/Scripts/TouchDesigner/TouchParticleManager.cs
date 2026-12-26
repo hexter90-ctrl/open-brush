@@ -106,6 +106,14 @@ namespace TiltBrush
         private int m_GestureActive = -1;
         private float m_GestureCooldownUntil;
         private float m_NextGestureCheck;
+        // Held gesture driving continuous particle motion:
+        // fist = swirl+gather to palm, open = ring spread,
+        // point = missile/laser stream along the index finger.
+        private int m_GestureHeld = -1;
+        private Vector3 m_GesturePalmWorld;
+        private Vector3 m_GestureIndexTipWorld;
+        private Vector3 m_GesturePointDir = Vector3.forward;
+        private float m_GestureEmitAccum;
         public void ToggleGesture()
         {
             GestureEnabled = !GestureEnabled;
@@ -136,9 +144,12 @@ namespace TiltBrush
         }
 
         // -1 none, else 0 pinch / 1 fist / 2 open / 3 point.
-        private int ClassifyGesture(XRHand hand, out Vector3 palmWorld)
+        private int ClassifyGesture(XRHand hand, out Vector3 palmWorld,
+            out Vector3 indexTipWorld, out Vector3 pointDir)
         {
             palmWorld = Vector3.zero;
+            indexTipWorld = Vector3.zero;
+            pointDir = Vector3.forward;
             if (!TryJoint(hand, XRHandJointID.Palm, out Vector3 palm))
                 return -1;
             palmWorld = TrackingToWorld(palm);
@@ -148,6 +159,12 @@ namespace TiltBrush
                 !TryJoint(hand, XRHandJointID.RingTip, out Vector3 ring) ||
                 !TryJoint(hand, XRHandJointID.LittleTip, out Vector3 little))
                 return -1;
+            indexTipWorld = TrackingToWorld(index);
+            if (TryJoint(hand, XRHandJointID.IndexProximal, out Vector3 prox))
+            {
+                Vector3 d = TrackingToWorld(index) - TrackingToWorld(prox);
+                if (d.sqrMagnitude > 0.0001f) pointDir = d.normalized;
+            }
             float dIndex = Vector3.Distance(index, palm);
             float dMiddle = Vector3.Distance(middle, palm);
             float dRing = Vector3.Distance(ring, palm);
@@ -164,39 +181,135 @@ namespace TiltBrush
 
         private void CheckGestures()
         {
-            if (!GestureEnabled || !IsOn) return;
+            if (!GestureEnabled || !IsOn) { m_GestureHeld = -1; return; }
             if (Time.time < m_NextGestureCheck) return;
             m_NextGestureCheck = Time.time + 0.08f;
             EnsureHandSubsystem();
             int found = -1;
-            Vector3 palmWorld = Vector3.zero;
+            Vector3 palmWorld = Vector3.zero, tipWorld = Vector3.zero;
+            Vector3 pointDir = Vector3.forward;
             if (m_Hands != null && m_Hands.running)
             {
-                found = ClassifyGesture(m_Hands.leftHand, out palmWorld);
+                found = ClassifyGesture(m_Hands.leftHand, out palmWorld,
+                    out tipWorld, out pointDir);
                 if (found < 0)
-                    found = ClassifyGesture(m_Hands.rightHand, out palmWorld);
+                    found = ClassifyGesture(m_Hands.rightHand, out palmWorld,
+                        out tipWorld, out pointDir);
+            }
+            if (found >= 0)
+            {
+                m_GesturePalmWorld = palmWorld;
+                m_GestureIndexTipWorld = tipWorld;
+                m_GesturePointDir = pointDir;
             }
             if (found != m_GestureCandidate)
             {
                 m_GestureCandidate = found;
                 m_GestureCandidateCount = 1;
-                if (found < 0) m_GestureActive = -1; // released
+                if (found < 0) { m_GestureActive = -1; m_GestureHeld = -1; }
                 return;
             }
             m_GestureCandidateCount++;
-            // Hold ~2 checks, fire once per hold, 0.8 s cooldown.
-            if (found >= 0 && m_GestureCandidateCount >= 2 &&
-                m_GestureActive != found &&
+            if (found < 0 || m_GestureCandidateCount < 2) return;
+            m_GestureHeld = found; // continuous motion while held
+            if (m_GestureActive != found &&
                 Time.time >= m_GestureCooldownUntil)
             {
                 m_GestureActive = found;
                 m_GestureCooldownUntil = Time.time + 0.8f;
                 LastGesture = GestureLabels[found];
                 SetPreset((TouchFxPreset)m_GesturePreset[found]);
-                Burst(palmWorld, 90, 0.9f);
+                if (found == 2) RingBurst(palmWorld);       // open: ring
+                else if (found == 0) Burst(palmWorld, 90, 0.9f); // pinch
                 StateChanged?.Invoke();
             }
         }
+
+        // Open hand: particles burst outward in an expanding ring
+        // facing the camera, then keep spreading (operator push).
+        private void RingBurst(Vector3 center)
+        {
+            var def = Def(Preset);
+            Camera cam = App.VrSdk != null ? App.VrSdk.GetVrCamera() : Camera.main;
+            Vector3 right = cam != null ? cam.transform.right : Vector3.right;
+            Vector3 up = cam != null ? cam.transform.up : Vector3.up;
+            for (int i = 0; i < 140; i++)
+            {
+                float a = i / 140f * Mathf.PI * 2f;
+                Vector3 radial = right * Mathf.Cos(a) + up * Mathf.Sin(a);
+                var ep = new ParticleSystem.EmitParams
+                {
+                    position = center + radial * 0.05f,
+                    velocity = radial * UnityEngine.Random.Range(0.7f, 1.1f),
+                    startLifetime = def.Life * UnityEngine.Random.Range(0.8f, 1.3f),
+                    startSize = def.Size * SizeScale *
+                        UnityEngine.Random.Range(0.7f, 1.4f),
+                    startColor = def.Colors[UnityEngine.Random.Range(0, def.Colors.Length)],
+                };
+                m_Ps.Emit(ep, 1);
+            }
+        }
+
+        // Continuous gesture emission, called every frame:
+        // fist feeds a swirl around the palm, point fires a
+        // missile/laser stream from the index fingertip that
+        // fades over its lifetime (color-over-lifetime alpha).
+        private void EmitGestureMotion(float dt)
+        {
+            if (!GestureEnabled || m_GestureHeld < 0) return;
+            var def = Def(Preset);
+            if (m_GestureHeld == 1) // fist: orbit feed
+            {
+                m_GestureEmitAccum += 160f * RateScale * dt;
+                int count = Mathf.FloorToInt(m_GestureEmitAccum);
+                m_GestureEmitAccum -= count;
+                Camera cam = App.VrSdk != null ? App.VrSdk.GetVrCamera() : Camera.main;
+                Vector3 right = cam != null ? cam.transform.right : Vector3.right;
+                Vector3 up = cam != null ? cam.transform.up : Vector3.up;
+                for (int i = 0; i < count; i++)
+                {
+                    float a = UnityEngine.Random.value * Mathf.PI * 2f;
+                    Vector3 radial = right * Mathf.Cos(a) + up * Mathf.Sin(a);
+                    Vector3 tangent = Vector3.Cross(
+                        cam != null ? cam.transform.forward : Vector3.forward,
+                        radial).normalized;
+                    var ep = new ParticleSystem.EmitParams
+                    {
+                        position = m_GesturePalmWorld + radial * 0.28f,
+                        velocity = tangent * 1.1f - radial * 0.55f,
+                        startLifetime = def.Life * UnityEngine.Random.Range(0.7f, 1.2f),
+                        startSize = def.Size * SizeScale *
+                            UnityEngine.Random.Range(0.7f, 1.4f),
+                        startColor = def.Colors[
+                            UnityEngine.Random.Range(0, def.Colors.Length)],
+                    };
+                    m_Ps.Emit(ep, 1);
+                }
+            }
+            else if (m_GestureHeld == 3) // point: laser stream
+            {
+                m_GestureEmitAccum += 260f * RateScale * dt;
+                int count = Mathf.FloorToInt(m_GestureEmitAccum);
+                m_GestureEmitAccum -= count;
+                for (int i = 0; i < count; i++)
+                {
+                    var ep = new ParticleSystem.EmitParams
+                    {
+                        position = m_GestureIndexTipWorld +
+                            UnityEngine.Random.insideUnitSphere * 0.008f,
+                        velocity = m_GesturePointDir *
+                            UnityEngine.Random.Range(2.6f, 3.4f),
+                        startLifetime = UnityEngine.Random.Range(0.5f, 0.9f),
+                        startSize = def.Size * SizeScale * 0.8f *
+                            UnityEngine.Random.Range(0.7f, 1.3f),
+                        startColor = def.Colors[
+                            UnityEngine.Random.Range(0, def.Colors.Length)],
+                    };
+                    m_Ps.Emit(ep, 1);
+                }
+            }
+        }
+
         public float RateScale { get; private set; } = 1f;
         public float SizeScale { get; private set; } = 1f;
         public string Status { get; private set; } =
@@ -587,7 +700,10 @@ namespace TiltBrush
         private void ApplyOperators(float dt)
         {
             var def = Def(Preset);
-            if (def.Curl <= 0f && def.Vortex <= 0f && def.Gravity == 0f && def.Drag <= 0f)
+            bool gestureForce = GestureEnabled &&
+                (m_GestureHeld == 1 || m_GestureHeld == 2);
+            if (!gestureForce && def.Curl <= 0f && def.Vortex <= 0f &&
+                def.Gravity == 0f && def.Drag <= 0f)
                 return;
             int count = m_Ps.GetParticles(m_ParticleBuffer);
             float t = Time.time;
@@ -623,6 +739,28 @@ namespace TiltBrush
                     }
                 }
                 vel.y += def.Gravity * dt;
+                if (gestureForce)
+                {
+                    Vector3 toPalm = m_GesturePalmWorld - pos;
+                    float dist = toPalm.magnitude;
+                    if (dist > 0.02f && dist < 0.9f)
+                    {
+                        Vector3 dir = toPalm / dist;
+                        if (m_GestureHeld == 1)
+                        {
+                            // Fist: swirl around + gather to centre.
+                            Vector3 tangent = Vector3.Cross(
+                                Vector3.up, dir).normalized;
+                            vel += tangent * (2.2f * dt) +
+                                   dir * (1.6f * dt);
+                        }
+                        else
+                        {
+                            // Open: keep spreading outward in a ring.
+                            vel += -dir * (1.4f * dt);
+                        }
+                    }
+                }
                 vel *= dragFactor;
                 m_ParticleBuffer[i].velocity = vel;
             }
@@ -1392,6 +1530,7 @@ namespace TiltBrush
 
             ProcessPerson();
             CheckGestures();
+            EmitGestureMotion(dt);
             float audio = Mathf.Clamp01(AudioCaptureManager.CurrentLevel01);
             var def = Def(Preset);
 
