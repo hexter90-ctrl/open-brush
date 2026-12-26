@@ -1,10 +1,10 @@
 // TouchDesigner-style particles (stage 2).
 // Opt-in, default OFF. Emitters follow the wearer's hands (XRHandSubsystem
-// palm joints) or controllers, and/or a "person front" anchor ahead of the
-// headset. Stage 1 placeholder ring was nearly invisible on device (sparse
-// small particles in a big ellipsoid, only after target+ON), so stage 2:
-// selecting Person/All auto-turns particles on, the anchor gets a bright
-// guide ring + much denser emission, and PCA now actually opens the
+// palm joints, Meta aim InputDevice fallback) or tracked controllers,
+// and/or moving-person outlines ahead of the headset. No guide ring and no
+// centre placeholder: person particles emit only on motion-blob boundary
+// cells, on a world-anchored, smoothed plane so they do not chase the
+// headset or fill the centre of view. PCA opens the
 // passthrough camera via Camera2 (HEADSET_CAMERA permission) and runs
 // frame-difference motion detection on the Y plane. Moving regions emit
 // particles on a plane 1.5 m ahead -- a motion silhouette approximation,
@@ -73,8 +73,10 @@ namespace TiltBrush
         private readonly float[] m_EmitAccum = new float[4];
         private readonly Vector3[] m_PrevPos = new Vector3[4];
         private readonly bool[] m_PrevValid = new bool[4];
-        private LineRenderer m_GuideRingV;
-        private LineRenderer m_GuideRingH;
+        private readonly string[] m_HandSource = { "NO", "NO" };
+        private Vector3 m_PersonAnchor;
+        private Vector3 m_PersonAnchorRight = Vector3.right;
+        private bool m_PersonAnchorValid;
         private Material m_MatAdditive;
         private Material m_MatNormal;
         private Texture m_GlowTexture;
@@ -109,11 +111,19 @@ namespace TiltBrush
         {
             get
             {
-                if (m_Hands == null || !m_Hands.running) return "손추적 서브시스템 꺼짐";
-                return $"손추적 L:{(m_Hands.leftHand.isTracked ? "O" : "-")} " +
-                       $"R:{(m_Hands.rightHand.isTracked ? "O" : "-")}";
+                EnsureHandSubsystem();
+                bool sub = m_Hands != null && m_Hands.running;
+                bool l = sub && m_Hands.leftHand.isTracked;
+                bool r = sub && m_Hands.rightHand.isTracked;
+                return $"HAND L:{(l || m_HandSource[0] == "HAND" ? "OK" : "NO")}({m_HandSource[0]}) " +
+                       $"R:{(r || m_HandSource[1] == "HAND" ? "OK" : "NO")}({m_HandSource[1]})" +
+                       (sub ? "" : " 서브시스템 꺼짐");
             }
         }
+        public string PersonState =>
+            !PcaFramesFlowing ? "인물: 카메라 프레임 없음 (패스스루/권한 확인)" :
+            MotionBlobCount > 0 ? $"인물: 움직임 덩어리 {MotionBlobCount}개 윤곽에 파티클" :
+            "인물: 움직임 없음 — 가만히 있으면 배경에 흡수돼요, 움직여 보세요";
         public bool PcaFramesFlowing =>
             m_LastFrameTicks != 0 &&
             DateTime.UtcNow.Ticks - m_LastFrameTicks < TimeSpan.TicksPerSecond;
@@ -291,8 +301,6 @@ namespace TiltBrush
             m_ParticleBuffer = new ParticleSystem.Particle[6000];
             m_Ps.Play();
             ApplyPresetVisuals();
-            m_GuideRingV = BuildGuideRing("TouchFxGuideV");
-            m_GuideRingH = BuildGuideRing("TouchFxGuideH");
         }
 
         private void ApplyPresetVisuals()
@@ -415,22 +423,6 @@ namespace TiltBrush
             }
         }
 
-        private LineRenderer BuildGuideRing(string name)
-        {
-            var go = new GameObject(name);
-            go.transform.SetParent(transform, false);
-            var lr = go.AddComponent<LineRenderer>();
-            lr.useWorldSpace = true;
-            lr.loop = true;
-            lr.positionCount = 48;
-            lr.widthMultiplier = 0.014f;
-            Shader shader = Shader.Find("Sprites/Default");
-            if (shader != null) lr.material = new Material(shader);
-            lr.startColor = lr.endColor = new Color(0.2f, 0.95f, 1f, 0.95f);
-            lr.enabled = false;
-            return lr;
-        }
-
         public void SetOn(bool on)
         {
             IsOn = on;
@@ -438,8 +430,7 @@ namespace TiltBrush
             {
                 if (m_Ps != null) m_Ps.Clear();
                 StopPcaCamera();
-                if (m_GuideRingV != null) m_GuideRingV.enabled = false;
-                if (m_GuideRingH != null) m_GuideRingH.enabled = false;
+                m_PersonAnchorValid = false;
             }
             Status = on
                 ? "켜짐. 손을 움직여 보세요.\n소리 모드는 오디오 반응도 켜야 해요."
@@ -456,14 +447,13 @@ namespace TiltBrush
                 // Stage 1 trap: Person selected but particles still OFF
                 // looked like "nothing happens". Auto-on fixes that.
                 if (!IsOn) SetOn(true);
-                Status = "인물앞 켜짐. 1.5m 앞에 안내 링이 보여요.\n사람이 그 자리에서 움직이면 링이 초록으로 바뀌어요.";
+                Status = "인물앞 켜짐. 링은 없어요.\n앞사람이 움직이면 그 윤곽 가장자리에만 파티클이 붙어요.";
                 ProbePca(requestPermission: true);
             }
             else
             {
                 StopPcaCamera();
-                if (m_GuideRingV != null) m_GuideRingV.enabled = false;
-                if (m_GuideRingH != null) m_GuideRingH.enabled = false;
+                m_PersonAnchorValid = false;
             }
             StateChanged?.Invoke();
         }
@@ -763,47 +753,116 @@ namespace TiltBrush
                 {
                     int i = queue.Dequeue();
                     int gx = i % GridW, gy = i / GridW;
-                    if ((gx + gy) % 2 == 0)
-                    {
-                        var cell = new Vector2(
-                            gx / (float)(GridW - 1) * 2f - 1f,
-                            gy / (float)(GridH - 1) * 2f - 1f);
-                        blob.Add(cell);
-                        m_MotionCells.Add(cell);
-                    }
+                    var cell = new Vector2(
+                        gx / (float)(GridW - 1) * 2f - 1f,
+                        gy / (float)(GridH - 1) * 2f - 1f);
+                    m_MotionCells.Add(cell);
+                    // Boundary only: a cell touching non-motion is on the
+                    // outline. Interior cells never emit, so particles hug
+                    // the silhouette edge instead of filling the person.
+                    bool boundary =
+                        gx == 0 || !mask[i - 1] || gx == GridW - 1 || !mask[i + 1] ||
+                        gy == 0 || !mask[i - GridW] || gy == GridH - 1 || !mask[i + GridW];
+                    if (boundary) blob.Add(cell);
                     if (gx > 0 && mask[i - 1] && !visited[i - 1]) { visited[i - 1] = true; queue.Enqueue(i - 1); }
                     if (gx < GridW - 1 && mask[i + 1] && !visited[i + 1]) { visited[i + 1] = true; queue.Enqueue(i + 1); }
                     if (gy > 0 && mask[i - GridW] && !visited[i - GridW]) { visited[i - GridW] = true; queue.Enqueue(i - GridW); }
                     if (gy < GridH - 1 && mask[i + GridW] && !visited[i + GridW]) { visited[i + GridW] = true; queue.Enqueue(i + GridW); }
                 }
-                if (blob.Count >= 4 && m_MotionBlobs.Count < 8)
+                if (blob.Count >= 3 && m_MotionBlobs.Count < 8)
                     m_MotionBlobs.Add(blob);
             }
+        }
+
+        private float m_NextHandSearch;
+        private void EnsureHandSubsystem()
+        {
+            if (m_Hands != null && m_Hands.running) return;
+            if (Time.unscaledTime < m_NextHandSearch) return;
+            m_NextHandSearch = Time.unscaledTime + 0.5f;
+            m_HandList.Clear();
+            SubsystemManager.GetSubsystems(m_HandList);
+            foreach (var sub in m_HandList)
+            {
+                if (sub == null) continue;
+                // Auto-start can be off / subsystem created but not started:
+                // joint code then compiles and runs yet nothing is tracked.
+                if (!sub.running) { try { sub.Start(); } catch { } }
+                if (sub.running) { m_Hands = sub; return; }
+            }
+            m_Hands = null;
+        }
+
+        // Joint/device poses are in tracking space; controller attach
+        // points are world. Convert through the camera rig (tracking
+        // origin) so hand particles land on the actual hand.
+        private Vector3 TrackingToWorld(Vector3 local)
+        {
+            Transform origin = AndroidXRHandBridge.Instance != null
+                ? AndroidXRHandBridge.Instance.trackingOrigin : null;
+            if (origin == null)
+            {
+                Camera cam = App.VrSdk != null ? App.VrSdk.GetVrCamera() : Camera.main;
+                if (cam != null) origin = cam.transform.parent;
+            }
+            return origin != null ? origin.TransformPoint(local) : local;
         }
 
         private bool TryHandPos(bool left, out Vector3 pos)
         {
             pos = Vector3.zero;
-            if (m_Hands == null || !m_Hands.running)
+            EnsureHandSubsystem();
+            if (m_Hands != null && m_Hands.running)
             {
-                m_HandList.Clear();
-                SubsystemManager.GetSubsystems(m_HandList);
-                m_Hands = null;
-                foreach (var s in m_HandList) if (s.running) { m_Hands = s; break; }
-                if (m_Hands == null) return false;
-            }
-            XRHand hand = left ? m_Hands.leftHand : m_Hands.rightHand;
-            if (!hand.isTracked) return false;
-            foreach (var jointId in new[]{ XRHandJointID.Palm, XRHandJointID.Wrist,
-                                            XRHandJointID.IndexProximal })
-            {
-                if (hand.GetJoint(jointId).TryGetPose(out Pose pose))
+                XRHand hand = left ? m_Hands.leftHand : m_Hands.rightHand;
+                if (hand.isTracked)
                 {
-                    pos = pose.position;
+                    foreach (var jointId in new[]{ XRHandJointID.Palm, XRHandJointID.Wrist,
+                                                    XRHandJointID.IndexProximal })
+                    {
+                        if (hand.GetJoint(jointId).TryGetPose(out Pose pose))
+                        {
+                            pos = TrackingToWorld(pose.position);
+                            return true;
+                        }
+                    }
+                }
+            }
+            // Fallback: Meta hand-tracking aim device at the hand node.
+            // Independent of XRHandSubsystem, works controller-free.
+            var devices = new List<InputDevice>();
+            InputDevices.GetDevicesAtXRNode(
+                left ? XRNode.LeftHand : XRNode.RightHand, devices);
+            foreach (var d in devices)
+            {
+                if (!d.isValid || d.name == null ||
+                    d.name.IndexOf("Hand", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                if (d.TryGetFeatureValue(CommonUsages.isTracked, out bool tracked) &&
+                    tracked &&
+                    d.TryGetFeatureValue(CommonUsages.devicePosition, out Vector3 p))
+                {
+                    pos = TrackingToWorld(p);
                     return true;
                 }
             }
+            // Bridge visual pose (hand-routed sides only).
+            if (AndroidXRHandBridge.TryGetHandVisualPose(!left, out Pose vp))
+            {
+                pos = vp.position;
+                return true;
+            }
             return false;
+        }
+
+        private bool ControllerTracked(bool left)
+        {
+            var d = InputDevices.GetDeviceAtXRNode(
+                left ? XRNode.LeftHand : XRNode.RightHand);
+            return d.isValid &&
+                d.TryGetFeatureValue(CommonUsages.isTracked, out bool t) && t &&
+                (d.name == null ||
+                 d.name.IndexOf("Hand", StringComparison.OrdinalIgnoreCase) < 0);
         }
 
         private void Update()
@@ -833,13 +892,19 @@ namespace TiltBrush
                 for (int side = 0; side < 2; side++)
                 {
                     Vector3 pos;
+                    // Hand first and independent of controller state.
+                    // Controller fallback only when that controller is
+                    // actually tracked -- a put-down controller's stale
+                    // attach point must not emit or mask the hand.
                     bool ok = TryHandPos(side == 0, out pos);
-                    if (!ok && InputManager.m_Instance != null)
+                    m_HandSource[side] = ok ? "HAND" : "NO";
+                    if (!ok && ControllerTracked(side == 0) &&
+                        InputManager.m_Instance != null)
                     {
                         Transform t = side == 0
                             ? InputManager.m_Instance.GetWandControllerAttachPoint()
                             : InputManager.m_Instance.GetBrushControllerAttachPoint();
-                        if (t != null) { pos = t.position; ok = true; }
+                        if (t != null) { pos = t.position; ok = true; m_HandSource[side] = "CTRL"; }
                     }
                     if (!ok) { m_PrevValid[side] = false; continue; }
                     float speed = m_PrevValid[side]
@@ -858,33 +923,35 @@ namespace TiltBrush
                     if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
                     fwd.Normalize();
                     Vector3 right = Vector3.Cross(Vector3.up, fwd);
-                    Vector3 center = cam.transform.position + fwd * 1.5f;
-                    center.y = Mathf.Max(0.4f, cam.transform.position.y - 0.3f);
-                    bool motionActive = PcaFramesFlowing && m_MotionCells.Count >= 6;
-                    m_EmitterCenters.Add(center);
-                    if (motionActive && !m_WasMotionActive) Burst(center, 220, 1.0f);
-                    m_WasMotionActive = motionActive;
-                    UpdateGuideRing(center, right, fwd, motionActive);
-                    if (motionActive)
+                    Vector3 desired = cam.transform.position + fwd * 1.8f;
+                    desired.y = Mathf.Max(0.4f, cam.transform.position.y - 0.3f);
+                    // World-anchored + smoothed: the outline plane does
+                    // not chase every head movement. It only drifts
+                    // toward the desired spot, faster when far off.
+                    if (!m_PersonAnchorValid)
                     {
-                        EmitMotionSilhouette(center, right, def, audio, dt);
+                        m_PersonAnchor = desired;
+                        m_PersonAnchorRight = right;
+                        m_PersonAnchorValid = true;
                     }
                     else
                     {
-                        // Placeholder: dense + big so it cannot be missed
-                        // against bright passthrough (stage 1 was ~14/s of
-                        // 3 cm particles in a 0.9x1.4 m ellipsoid).
-                        float speed = m_PrevValid[2]
-                            ? Vector3.Distance(center, m_PrevPos[2]) / dt : 0f;
-                        m_PrevPos[2] = center; m_PrevValid[2] = true;
-                        emitters.Add((center, speed, 0.36f, 2, 6f, 1.7f));
+                        float dist = Vector3.Distance(m_PersonAnchor, desired);
+                        float k = 1f - Mathf.Exp(-dt * (dist > 0.8f ? 1.2f : 0.25f));
+                        m_PersonAnchor = Vector3.Lerp(m_PersonAnchor, desired, k);
+                        m_PersonAnchorRight = Vector3.Slerp(
+                            m_PersonAnchorRight, right, k).normalized;
                     }
+                    bool motionActive = PcaFramesFlowing && m_MotionBlobs.Count > 0;
+                    if (motionActive && !m_WasMotionActive)
+                        Burst(m_PersonAnchor, 40, 0.5f);
+                    m_WasMotionActive = motionActive;
+                    // No ring, no centre placeholder. No motion = no
+                    // person particles (status line explains why).
+                    if (motionActive)
+                        EmitMotionSilhouette(m_PersonAnchor, m_PersonAnchorRight,
+                            def, audio, dt);
                 }
-            }
-            else
-            {
-                if (m_GuideRingV != null) m_GuideRingV.enabled = false;
-                if (m_GuideRingH != null) m_GuideRingH.enabled = false;
             }
 
             foreach (var e in emitters)
@@ -897,7 +964,6 @@ namespace TiltBrush
                     case TouchFxMode.Follow: drive = 0.25f + follow * 1.8f; break;
                     default: drive = 0.2f + audio * 1.2f + follow * 1.2f; break;
                 }
-                if (e.Item4 == 2) drive = Mathf.Max(drive, 0.9f); // person anchor always visible
                 m_EmitAccum[e.Item4] += def.Rate * e.Item5 * RateScale * drive * dt;
                 int count = Mathf.FloorToInt(m_EmitAccum[e.Item4]);
                 if (count <= 0) continue;
@@ -918,7 +984,7 @@ namespace TiltBrush
             ApplyOperators(dt);
         }
 
-        private void EmitOne(Vector3 pos, PresetDef def, float sizeBoost, float follow)
+        private void EmitOne(Vector3 pos, PresetDef def, float sizeBoost, float follow, float alphaScale = 1f)
         {
             var ep = new ParticleSystem.EmitParams
             {
@@ -930,12 +996,16 @@ namespace TiltBrush
                 startLifetime = def.Life * UnityEngine.Random.Range(0.6f, 1.3f),
                 startSize = def.Size * SizeScale * sizeBoost
                     * UnityEngine.Random.Range(0.7f, 1.4f),
-                startColor = def.Colors[UnityEngine.Random.Range(0, def.Colors.Length)],
+                startColor = ScaledAlpha(
+                    def.Colors[UnityEngine.Random.Range(0, def.Colors.Length)], alphaScale),
             };
             m_Ps.Emit(ep, 1);
         }
 
-        // Motion cells -> particles on a 1.7x1.3 m plane 1.5 m ahead.
+        private static Color ScaledAlpha(Color c, float a)
+        { c.a *= a; return c; }
+
+        // Motion boundary cells -> particles on a 1.7x1.3 m plane 1.5 m ahead.
         // Fixed distance and approximate FOV: an approximation, labelled
         // as such in the panel status.
         private void EmitMotionSilhouette(Vector3 center, Vector3 right,
@@ -943,53 +1013,23 @@ namespace TiltBrush
         {
             float drive = Mode == TouchFxMode.Follow
                 ? 1.2f : 0.7f + audio * 1.6f;
-            m_EmitAccum[3] += def.Rate * 5f * RateScale * drive * dt;
-            int count = Mathf.Min(Mathf.FloorToInt(m_EmitAccum[3]), 400);
+            m_EmitAccum[3] += def.Rate * 1.6f * RateScale * drive * dt;
+            int count = Mathf.Min(Mathf.FloorToInt(m_EmitAccum[3]), 160);
             if (count <= 0) return;
             m_EmitAccum[3] -= count;
-            float sizeBoost = (Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.5f) * 1.5f;
+            float sizeBoost = (Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.2f) * 0.9f;
             for (int i = 0; i < count; i++)
             {
                 // Equal share per blob so one big/close person does not
                 // starve the others.
-                Vector2 cell;
-                if (m_MotionBlobs.Count > 0)
-                {
-                    var blob = m_MotionBlobs[UnityEngine.Random.Range(0, m_MotionBlobs.Count)];
-                    cell = blob[UnityEngine.Random.Range(0, blob.Count)];
-                }
-                else
-                {
-                    cell = m_MotionCells[UnityEngine.Random.Range(0, m_MotionCells.Count)];
-                }
+                var blob = m_MotionBlobs[UnityEngine.Random.Range(0, m_MotionBlobs.Count)];
+                Vector2 cell = blob[UnityEngine.Random.Range(0, blob.Count)];
                 Vector3 pos = center
                     + right * (cell.x * 0.85f + UnityEngine.Random.Range(-0.03f, 0.03f))
                     + Vector3.up * (-cell.y * 0.65f + UnityEngine.Random.Range(-0.03f, 0.03f));
-                EmitOne(pos, def, sizeBoost, 0.5f);
+                EmitOne(pos, def, sizeBoost, 0.5f, 0.55f); // translucent: never blocks the person
             }
         }
 
-        private void UpdateGuideRing(Vector3 center, Vector3 right, Vector3 fwd,
-            bool motionActive)
-        {
-            if (m_GuideRingV == null || m_GuideRingH == null) return;
-            var color = motionActive
-                ? new Color(0.3f, 1f, 0.4f, 0.95f)   // green: motion detected
-                : new Color(0.2f, 0.95f, 1f, 0.95f); // cyan: waiting/placeholder
-            m_GuideRingV.enabled = m_GuideRingH.enabled = true;
-            m_GuideRingV.startColor = m_GuideRingV.endColor = color;
-            m_GuideRingH.startColor = m_GuideRingH.endColor = color;
-            for (int i = 0; i < 48; i++)
-            {
-                float a = i / 48f * Mathf.PI * 2f;
-                m_GuideRingV.SetPosition(i, center
-                    + right * (Mathf.Cos(a) * 0.42f)
-                    + Vector3.up * (Mathf.Sin(a) * 0.72f));
-                m_GuideRingH.SetPosition(i, center
-                    + right * (Mathf.Cos(a) * 0.42f)
-                    + fwd * (Mathf.Sin(a) * 0.42f)
-                    - Vector3.up * 0.72f);
-            }
-        }
     }
 }

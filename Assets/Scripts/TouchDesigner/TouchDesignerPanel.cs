@@ -144,10 +144,10 @@ namespace TiltBrush
             for (int i = 0; i < m_TargetButtons.Count; i++)
                 m_TargetButtons[i].SetButtonSelected((int)m.Target == i);
             string live = m.PcaFramesFlowing
-                ? $"\n프레임 OK ({m.FrameCount}) · 움직임 덩어리 {m.MotionBlobCount}개 · 칸 {m.MotionCellCount}개" +
-                  (m.MotionCellCount >= 6 ? " · 인물 움직임 감지!" : " · 앞에서 움직여 보세요")
+                ? $"\n프레임 OK ({m.FrameCount})"
                 : "";
-            m_StatusButton.ButtonLabel = m.Status + "\n" + m.HandState + "\n" + m.PcaStatus + live;
+            m_StatusButton.ButtonLabel = m.Status + "\n" + m.HandState + "\n" +
+                m.PersonState + "\n" + m.PcaStatus + live;
         }
     }
 }
