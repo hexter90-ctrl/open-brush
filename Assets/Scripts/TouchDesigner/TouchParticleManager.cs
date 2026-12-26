@@ -98,10 +98,11 @@ namespace TiltBrush
         // edge-triggered with a hold requirement and cooldown so a
         // held pose fires once.
         public static readonly string[] GestureLabels =
-            { "핀치", "주먹", "손펴기", "검지만 띄우기", "검지+중지 발사" };
+            { "핀치", "주먹", "손펴기", "검지만 띄우기", "검지+중지 발사",
+              "엄지+검지 앞으로", "중지+약지 접기 소용돌이" };
         public bool GestureEnabled { get; private set; }
-        // firefly/flame/starlight/frost/spark
-        private readonly int[] m_GesturePreset = { 0, 1, 4, 12, 6 };
+        // firefly/flame/starlight/frost/spark/comet/vortex
+        private readonly int[] m_GesturePreset = { 0, 1, 4, 12, 6, 16, 9 };
         public string LastGesture { get; private set; } = "없음";
         // Per-hand gesture state (0 = left, 1 = right): the left
         // hand is partly hidden behind the palette, so gestures
@@ -114,7 +115,9 @@ namespace TiltBrush
         // Held gesture driving continuous particle motion, per hand:
         // fist = swirl+gather to palm, open = ring spread,
         // index only = particles hover above the fingertip,
-        // index+middle = long-range laser stream.
+        // index+middle = long-range laser stream,
+        // thumb+index = continuous forward stream,
+        // middle+ring folded (index+little out) = forward vortex.
         private readonly int[] m_GestureHeld = { -1, -1 };
         private readonly Vector3[] m_GesturePalmWorld = new Vector3[2];
         private readonly Vector3[] m_GestureIndexTipWorld = new Vector3[2];
@@ -131,7 +134,7 @@ namespace TiltBrush
                 m_GestureHeld[i] = -1;
             }
             Status = GestureEnabled
-                ? "제스처 켜짐 (양손): 검지만=띄우기, 검지+중지=레이저 발사"
+                ? "제스처 켜짐 (양손): 검지만=띄우기, 검지+중지=레이저, 엄지+검지=앞으로, 중지+약지 접기=소용돌이"
                 : "제스처 꺼짐";
             StateChanged?.Invoke();
         }
@@ -156,7 +159,9 @@ namespace TiltBrush
         }
 
         // -1 none, else 0 pinch / 1 fist / 2 open /
-        // 3 index only (hover) / 4 index+middle (laser).
+        // 3 index only (hover) / 4 index+middle (laser) /
+        // 5 thumb+index (forward stream) /
+        // 6 middle+ring folded, index+little out (forward vortex).
         private int ClassifyGesture(XRHand hand, out Vector3 palmWorld,
             out Vector3 indexTipWorld, out Vector3 pointDir)
         {
@@ -173,23 +178,53 @@ namespace TiltBrush
                 !TryJoint(hand, XRHandJointID.LittleTip, out Vector3 little))
                 return -1;
             indexTipWorld = TrackingToWorld((index + middle) * 0.5f);
-            Vector3 dirSum = Vector3.zero;
-            if (TryJoint(hand, XRHandJointID.IndexProximal, out Vector3 prox))
-                dirSum += TrackingToWorld(index) - TrackingToWorld(prox);
-            if (TryJoint(hand, XRHandJointID.MiddleProximal, out Vector3 mprox))
-                dirSum += TrackingToWorld(middle) - TrackingToWorld(mprox);
-            if (dirSum.sqrMagnitude > 0.0001f) pointDir = dirSum.normalized;
             float dIndex = Vector3.Distance(index, palm);
             float dMiddle = Vector3.Distance(middle, palm);
             float dRing = Vector3.Distance(ring, palm);
             float dLittle = Vector3.Distance(little, palm);
+            float dThumb = Vector3.Distance(thumb, palm);
+            // Point direction from the index finger; add the middle
+            // finger only when it is actually extended, so a curled
+            // middle finger cannot bend the aim of the new gestures.
+            Vector3 dirSum = Vector3.zero;
+            if (TryJoint(hand, XRHandJointID.IndexProximal, out Vector3 prox))
+                dirSum += TrackingToWorld(index) - TrackingToWorld(prox);
+            if (dMiddle > 0.085f &&
+                TryJoint(hand, XRHandJointID.MiddleProximal, out Vector3 mprox))
+                dirSum += TrackingToWorld(middle) - TrackingToWorld(mprox);
+            if (dirSum.sqrMagnitude > 0.0001f) pointDir = dirSum.normalized;
             if (Vector3.Distance(thumb, index) < 0.028f) return 0; // pinch
             bool indexOut = dIndex > 0.085f;
             bool middleOut = dMiddle > 0.085f;
             bool othersCurled = dMiddle < 0.06f && dRing < 0.06f && dLittle < 0.06f;
+            // Thumb raised: tip far from the palm, thumb itself
+            // straight (tip-to-metacarpal long), and clear of the
+            // index tip so a resting thumb does not count.
+            float thumbLen = 0f;
+            if (TryJoint(hand, XRHandJointID.ThumbMetacarpal,
+                    out Vector3 thumbBase))
+                thumbLen = Vector3.Distance(thumb, thumbBase);
+            bool thumbOut = dThumb > 0.085f && thumbLen > 0.058f &&
+                Vector3.Distance(thumb, index) > 0.05f;
             // Index+middle extended together, ring/little curled: fire.
             if (indexOut && middleOut && dRing < 0.065f && dLittle < 0.065f)
                 return 4; // laser
+            // Middle+ring folded with index and little extended:
+            // forward vortex. Checked before thumb+index so the
+            // little finger decides between the two forward poses.
+            if (indexOut && dMiddle < 0.06f && dRing < 0.06f &&
+                dLittle > 0.07f)
+            {
+                indexTipWorld = TrackingToWorld(index);
+                return 6; // vortex stream
+            }
+            // Thumb+index raised, the rest curled: particles keep
+            // streaming forward from the fingertip while held.
+            if (indexOut && thumbOut && othersCurled)
+            {
+                indexTipWorld = TrackingToWorld(index);
+                return 5; // forward stream
+            }
             if (indexOut && othersCurled)
             {
                 indexTipWorld = TrackingToWorld(index);
@@ -287,7 +322,9 @@ namespace TiltBrush
         // Continuous gesture emission, called every frame, per hand:
         // fist feeds a swirl around the palm; index only keeps a
         // hovering cluster above the fingertip (no firing);
-        // index+middle fires a long-range laser stream.
+        // index+middle fires a long-range laser stream;
+        // thumb+index streams particles forward continuously;
+        // middle+ring folded sends a swirling vortex forward.
         private void EmitGestureMotion(float dt)
         {
             if (!GestureEnabled) return;
@@ -380,6 +417,75 @@ namespace TiltBrush
                         m_Ps.Emit(ep, 1);
                     }
                 }
+                else if (held == 5) // thumb+index: forward stream
+                {
+                    // Continuous stream while held, gentler and
+                    // wider than the laser: ~3.5 m/s for ~1.2 s.
+                    m_GestureEmitAccum[side] += 450f * RateScale * dt;
+                    int count = Mathf.Min(
+                        Mathf.FloorToInt(m_GestureEmitAccum[side]), 45);
+                    m_GestureEmitAccum[side] -= count;
+                    for (int i = 0; i < count; i++)
+                    {
+                        Vector3 dir = (m_GesturePointDir[side] +
+                            UnityEngine.Random.insideUnitSphere * 0.10f)
+                            .normalized;
+                        var ep = new ParticleSystem.EmitParams
+                        {
+                            position = m_GestureIndexTipWorld[side] +
+                                UnityEngine.Random.insideUnitSphere * 0.008f,
+                            velocity = dir *
+                                UnityEngine.Random.Range(3.0f, 4.0f),
+                            startLifetime = UnityEngine.Random.Range(1.0f, 1.4f),
+                            startSize = def.Size * SizeScale * 0.8f *
+                                UnityEngine.Random.Range(0.7f, 1.3f),
+                            startColor = def.Colors[
+                                UnityEngine.Random.Range(0, def.Colors.Length)],
+                        };
+                        m_Ps.Emit(ep, 1);
+                    }
+                }
+                else if (held == 6) // middle+ring folded: forward vortex
+                {
+                    // Particles leave in a ring around the aim axis
+                    // with tangential velocity, so the stream
+                    // swirls as it travels forward while held.
+                    m_GestureEmitAccum[side] += 500f * RateScale * dt;
+                    int count = Mathf.Min(
+                        Mathf.FloorToInt(m_GestureEmitAccum[side]), 50);
+                    m_GestureEmitAccum[side] -= count;
+                    Vector3 axis = m_GesturePointDir[side];
+                    Vector3 side1 = Vector3.Cross(axis, Vector3.up);
+                    if (side1.sqrMagnitude < 0.001f)
+                        side1 = Vector3.Cross(axis, Vector3.right);
+                    side1.Normalize();
+                    Vector3 side2 = Vector3.Cross(axis, side1).normalized;
+                    for (int i = 0; i < count; i++)
+                    {
+                        float a = Time.time * 9f +
+                            UnityEngine.Random.Range(-0.35f, 0.35f) +
+                            i * 2.39996f; // golden-angle spread
+                        Vector3 radial = side1 * Mathf.Cos(a) +
+                            side2 * Mathf.Sin(a);
+                        Vector3 tangent = Vector3.Cross(axis, radial)
+                            .normalized;
+                        float r = UnityEngine.Random.Range(0.025f, 0.055f);
+                        var ep = new ParticleSystem.EmitParams
+                        {
+                            position = m_GestureIndexTipWorld[side] +
+                                radial * r,
+                            velocity = axis *
+                                    UnityEngine.Random.Range(2.6f, 3.4f) +
+                                tangent * 1.7f,
+                            startLifetime = UnityEngine.Random.Range(1.1f, 1.5f),
+                            startSize = def.Size * SizeScale * 0.85f *
+                                UnityEngine.Random.Range(0.7f, 1.3f),
+                            startColor = def.Colors[
+                                UnityEngine.Random.Range(0, def.Colors.Length)],
+                        };
+                        m_Ps.Emit(ep, 1);
+                    }
+                }
             }
         }
 
@@ -445,11 +551,19 @@ namespace TiltBrush
             }
             EnsureWristIcon();
             Vector3 wrist = TrackingToWorld(wristLocal);
-            Vector3 towardFingers = Vector3.zero;
+            // Sit low on the forearm, well below the palette/toggle
+            // area over the palm: the old spot (toward the fingers,
+            // raised) overlapped the toggle and was hard to tap.
+            Vector3 fingerDir = Vector3.forward;
             if (TryJoint(m_Hands.leftHand, XRHandJointID.IndexProximal,
                     out Vector3 proxLocal))
-                towardFingers = (TrackingToWorld(proxLocal) - wrist) * 0.35f;
-            Vector3 iconPos = wrist + towardFingers + Vector3.up * 0.038f;
+            {
+                Vector3 toFingers = TrackingToWorld(proxLocal) - wrist;
+                if (toFingers.sqrMagnitude > 0.0001f)
+                    fingerDir = toFingers.normalized;
+            }
+            Vector3 iconPos = wrist - fingerDir * 0.065f +
+                Vector3.up * 0.02f;
             m_WristIcon.transform.position = iconPos;
             Camera cam = App.VrSdk != null
                 ? App.VrSdk.GetVrCamera() : Camera.main;
@@ -473,8 +587,8 @@ namespace TiltBrush
             {
                 float dist = Vector3.Distance(
                     TrackingToWorld(tipLocal), iconPos);
-                if (dist > 0.075f) m_WristPressArmed = true;
-                else if (dist < 0.042f && m_WristPressArmed &&
+                if (dist > 0.11f) m_WristPressArmed = true;
+                else if (dist < 0.065f && m_WristPressArmed &&
                          Time.time >= m_WristPressCooldownUntil &&
                          SketchControlsScript.m_Instance != null)
                 {
@@ -507,7 +621,7 @@ namespace TiltBrush
             quad.name = "WristDisc";
             Destroy(quad.GetComponent<Collider>());
             quad.transform.SetParent(m_WristIcon.transform, false);
-            quad.transform.localScale = new Vector3(0.058f, 0.058f, 1f);
+            quad.transform.localScale = new Vector3(0.095f, 0.095f, 1f);
             Shader sh = Shader.Find("Sprites/Default") ??
                 Shader.Find("Unlit/Color");
             m_WristIconMat = new Material(sh) { mainTexture = tex };
@@ -516,13 +630,13 @@ namespace TiltBrush
             textGo.transform.SetParent(m_WristIcon.transform, false);
             textGo.transform.localPosition = new Vector3(0f, 0f, -0.004f);
             m_WristIconText = textGo.AddComponent<TextMeshPro>();
-            m_WristIconText.fontSize = 0.016f;
+            m_WristIconText.fontSize = 0.026f;
             m_WristIconText.alignment = TextAlignmentOptions.Center;
             m_WristIconText.verticalAlignment =
                 VerticalAlignmentOptions.Middle;
             m_WristIconText.color = Color.white;
             m_WristIconText.rectTransform.sizeDelta =
-                new Vector2(0.11f, 0.03f);
+                new Vector2(0.17f, 0.05f);
         }
 
         public float RateScale { get; private set; } = 1f;

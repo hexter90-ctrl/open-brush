@@ -134,22 +134,25 @@ namespace TiltBrush
                 new Vector3(0f, -0.36f, z), wide);
             AddToPage(2, m_PaletteToggleButton);
 
-            // Page 4: hand gestures -> preset mapping (opt-in, OFF)
+            // Page 4: hand gestures -> preset mapping (opt-in, OFF).
+            // Seven gestures now, so rows are compact to stay clear
+            // of the page navigation at y=-0.52.
             m_GestureOnButton = CreateButton(parent, "제스처 입력 OFF",
-                "양손 가능. 검지만=띄우기, 검지+중지=레이저 발사",
+                "양손 가능. 검지만=띄우기, 검지+중지=레이저, 엄지+검지=앞으로, 중지+약지 접기=소용돌이",
                 SketchControlsScript.GlobalCommands.TouchFxGesture, -1,
-                new Vector3(0f, 0.58f, z), wide);
+                new Vector3(0f, 0.62f, z), wide);
             AddToPage(3, m_GestureOnButton);
-            AddToPage(3, CreateButton(parent, "검지만=위에 띄우기 · 검지+중지=발사 · 행 누르면 프리셋 변경",
+            AddToPage(3, CreateButton(parent, "행 누르면 프리셋 변경 · 중지+약지 접을 땐 검지·새끼 펴기",
                 "제스처별 효과 매핑 선택", Cmd, -1,
-                new Vector3(0f, 0.38f, z), wide));
+                new Vector3(0f, 0.46f, z), wide));
+            var gestureRow = new Vector3(1.85f, 0.62f, 1f);
             for (int i = 0; i < TouchParticleManager.GestureLabels.Length; i++)
             {
                 var b = CreateButton(parent,
                     TouchParticleManager.GestureLabels[i],
                     "이 제스처의 프리셋 바꾸기",
                     SketchControlsScript.GlobalCommands.TouchFxGestureMap, i,
-                    new Vector3(0f, 0.20f - i * 0.155f, z), wide);
+                    new Vector3(0f, 0.30f - i * 0.115f, z), gestureRow);
                 m_GestureButtons.Add(b); AddToPage(3, b);
             }
 
