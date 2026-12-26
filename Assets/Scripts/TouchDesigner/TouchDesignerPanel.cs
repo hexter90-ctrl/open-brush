@@ -27,6 +27,7 @@ namespace TiltBrush
         private TextOptionButton m_PageLabel;
         private TextOptionButton m_StyleButton;
         private TextOptionButton m_DetectButton;
+        private TextOptionButton m_PaletteToggleButton;
         private TextOptionButton m_StatusButton;
         private bool m_Built;
         private static readonly string[] PageNames =
@@ -110,22 +111,28 @@ namespace TiltBrush
 
             // Page 3: amount / size / detail
             AddToPage(2, CreateButton(parent, "Amount 양 (최대 10배)", "파티클 양",
-                Cmd, -1, new Vector3(0f, 0.60f, z), wide));
-            AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.42f, -0.04f), "Amount 양",
+                Cmd, -1, new Vector3(0f, 0.62f, z), wide));
+            AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.46f, -0.04f), "Amount 양",
                 0.1f, 10f, 1f, v => TouchParticleManager.Instance.SetRateScale(v.z)));
             AddToPage(2, CreateButton(parent, "Size 크기 (최대 10배)", "파티클 크기",
-                Cmd, -1, new Vector3(0f, 0.20f, z), wide));
-            AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.02f, -0.04f), "Size 크기",
+                Cmd, -1, new Vector3(0f, 0.28f, z), wide));
+            AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.12f, -0.04f), "Size 크기",
                 0.3f, 10f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z)));
             AddToPage(2, CreateButton(parent, "PCA 인물카메라 재시작",
                 "패스스루 카메라 강제 재시작/권한 확인",
                 SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1,
-                new Vector3(0f, -0.22f, z), wide));
+                new Vector3(0f, -0.04f, z), wide));
             m_DetectButton = CreateButton(parent, "인물인식: ML 세그멘테이션",
                 "ML 인물 인식 / 움직임 차분 폴백 전환",
                 SketchControlsScript.GlobalCommands.TouchFxPersonDetect, -1,
-                new Vector3(0f, -0.39f, z), wide);
+                new Vector3(0f, -0.20f, z), wide);
             AddToPage(2, m_DetectButton);
+            m_PaletteToggleButton = CreateButton(parent,
+                "팔레트 토글 (Y버튼/손목 아이콘): ON",
+                "끄면 Y 버튼은 다시 실행(Redo), 손목 아이콘 숨김",
+                SketchControlsScript.GlobalCommands.TouchFxPaletteToggle, -1,
+                new Vector3(0f, -0.36f, z), wide);
+            AddToPage(2, m_PaletteToggleButton);
 
             // Page 4: hand gestures -> preset mapping (opt-in, OFF)
             m_GestureOnButton = CreateButton(parent, "제스처 입력 OFF",
@@ -252,6 +259,10 @@ namespace TiltBrush
             m_DetectButton.ButtonLabel = m.UseMlDetect
                 ? "인물인식: ML 세그멘테이션" : "인물인식: 움직임 차분";
             m_DetectButton.SetButtonSelected(m.UseMlDetect);
+            m_PaletteToggleButton.ButtonLabel = m.PaletteToggleEnabled
+                ? "팔레트 토글 (Y버튼/손목 아이콘): ON"
+                : "팔레트 토글 (Y버튼/손목 아이콘): OFF";
+            m_PaletteToggleButton.SetButtonSelected(m.PaletteToggleEnabled);
             m_GestureOnButton.ButtonLabel = m.GestureEnabled
                 ? "제스처 입력 ON" : "제스처 입력 OFF";
             m_GestureOnButton.SetButtonSelected(m.GestureEnabled);

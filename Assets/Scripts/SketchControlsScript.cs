@@ -239,6 +239,7 @@ namespace TiltBrush
             TouchFxPersonDetect = 18007, // ML segmentation vs motion fallback
             TouchFxGesture = 18008, // hand gesture input on/off
             TouchFxGestureMap = 18009, // iParam1 = gesture, cycle its preset
+            TouchFxPaletteToggle = 18010, // Y button / wrist icon palette on-off feature
         }
 
         public enum ControlsType
@@ -478,6 +479,13 @@ namespace TiltBrush
         private bool m_ForcePanelActivation = false;
         private float m_GazePanelDectivationCountdown;
         private bool m_PanelsVisibilityRequested;
+        // User palette on/off (Y button / wrist icon). Layered over
+        // the existing visibility requests so drawing-state callers
+        // keep working; effective visibility is requested && !hidden.
+        private bool m_UserPaletteHidden;
+        public bool UserPaletteHidden => m_UserPaletteHidden;
+        public void ToggleUserPalette() => m_UserPaletteHidden = !m_UserPaletteHidden;
+        public void SetUserPaletteHidden(bool hidden) => m_UserPaletteHidden = hidden;
 
         // Previously Experimental-Model only
         private bool m_HeadOffset;
@@ -1448,7 +1456,8 @@ namespace TiltBrush
                 !App.Instance.IsLoading()))
             {
                 // Transition panels according to requested visibility.
-                m_PanelManager.SetVisible(m_PanelsVisibilityRequested);
+                m_PanelManager.SetVisible(
+                    m_PanelsVisibilityRequested && !m_UserPaletteHidden);
             }
             else
             {
@@ -1746,12 +1755,13 @@ namespace TiltBrush
                 }
                 // Redo.
                 else if (InputManager.m_Instance.GetCommandDown(InputManager.SketchCommands.Redo) &&
-                    CanRedo())
+                    CanRedo() && !TouchParticleManager.Instance.PaletteToggleEnabled)
                 {
                     IssueGlobalCommand(GlobalCommands.Redo);
                 }
                 else if (InputManager.m_Instance.GetCommand(InputManager.SketchCommands.Redo) &&
-                    CanRedo() && ShouldRepeatRedo())
+                    CanRedo() && ShouldRepeatRedo() &&
+                    !TouchParticleManager.Instance.PaletteToggleEnabled)
                 {
                     m_RedoHold_Timer = m_UndoRedoHold_RepeatInterval;
                     IssueGlobalCommand(GlobalCommands.Redo);
@@ -2773,7 +2783,8 @@ namespace TiltBrush
         bool CheckToggleTiltProtection()
         {
             if (
-                InputManager.Wand.GetCommandDown(InputManager.SketchCommands.Redo) ||
+                (!TouchParticleManager.Instance.PaletteToggleEnabled &&
+                 InputManager.Wand.GetCommandDown(InputManager.SketchCommands.Redo)) ||
                 InputManager.Brush.GetCommandDown(InputManager.SketchCommands.Redo)
             )
             {
@@ -5111,6 +5122,9 @@ namespace TiltBrush
                     break;
                 case GlobalCommands.TouchFxGestureMap:
                     TouchParticleManager.Instance.CycleGesturePreset(iParam1);
+                    break;
+                case GlobalCommands.TouchFxPaletteToggle:
+                    TouchParticleManager.Instance.TogglePaletteToggleFeature();
                     break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();

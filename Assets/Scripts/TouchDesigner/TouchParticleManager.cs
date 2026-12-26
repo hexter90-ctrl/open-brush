@@ -383,6 +383,147 @@ namespace TiltBrush
             }
         }
 
+        // Palette on/off: controller Y button, or a wrist-watch
+        // icon on the left wrist in hand-tracking (tap it with the
+        // right index fingertip). Default ON; can be turned off in
+        // the panel (page 3), which restores Y = Redo and hides
+        // the wrist icon. Independent of particles being on.
+        public bool PaletteToggleEnabled { get; private set; } = true;
+        private bool m_YButtonWasDown;
+        private GameObject m_WristIcon;
+        private Material m_WristIconMat;
+        private TextMeshPro m_WristIconText;
+        private bool m_WristPressArmed = true;
+        private float m_WristPressCooldownUntil;
+        public void TogglePaletteToggleFeature()
+        {
+            PaletteToggleEnabled = !PaletteToggleEnabled;
+            PlayerPrefs.SetInt("XrBrushPaletteToggle",
+                PaletteToggleEnabled ? 1 : 0);
+            PlayerPrefs.Save();
+            if (!PaletteToggleEnabled &&
+                SketchControlsScript.m_Instance != null)
+                SketchControlsScript.m_Instance.SetUserPaletteHidden(false);
+            Status = PaletteToggleEnabled
+                ? "팔레트 토글 켜짐: 컨트롤러 Y / 손목 아이콘 탭"
+                : "팔레트 토글 꺼짐: Y 버튼은 다시 실행(Redo)";
+            StateChanged?.Invoke();
+        }
+
+        private void UpdatePaletteToggle()
+        {
+            if (!PaletteToggleEnabled)
+            {
+                if (m_WristIcon != null && m_WristIcon.activeSelf)
+                    m_WristIcon.SetActive(false);
+                m_YButtonWasDown = false;
+                return;
+            }
+            // Controller: physical left secondary button = Y.
+            var leftDevice = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
+            bool yDown = leftDevice.isValid &&
+                leftDevice.TryGetFeatureValue(
+                    CommonUsages.secondaryButton, out bool y) && y &&
+                ControllerTracked(true);
+            if (yDown && !m_YButtonWasDown &&
+                SketchControlsScript.m_Instance != null)
+                SketchControlsScript.m_Instance.ToggleUserPalette();
+            m_YButtonWasDown = yDown;
+
+            // Hand tracking: watch icon on the left wrist, always
+            // visible while the left hand is tracked controller-free.
+            EnsureHandSubsystem();
+            bool leftHand = m_Hands != null && m_Hands.running &&
+                m_Hands.leftHand.isTracked && !ControllerTracked(true);
+            if (!leftHand ||
+                !TryJoint(m_Hands.leftHand, XRHandJointID.Wrist,
+                    out Vector3 wristLocal))
+            {
+                if (m_WristIcon != null && m_WristIcon.activeSelf)
+                    m_WristIcon.SetActive(false);
+                return;
+            }
+            EnsureWristIcon();
+            Vector3 wrist = TrackingToWorld(wristLocal);
+            Vector3 towardFingers = Vector3.zero;
+            if (TryJoint(m_Hands.leftHand, XRHandJointID.IndexProximal,
+                    out Vector3 proxLocal))
+                towardFingers = (TrackingToWorld(proxLocal) - wrist) * 0.35f;
+            Vector3 iconPos = wrist + towardFingers + Vector3.up * 0.038f;
+            m_WristIcon.transform.position = iconPos;
+            Camera cam = App.VrSdk != null
+                ? App.VrSdk.GetVrCamera() : Camera.main;
+            if (cam != null)
+                m_WristIcon.transform.rotation = Quaternion.LookRotation(
+                    iconPos - cam.transform.position, Vector3.up);
+            bool hidden = SketchControlsScript.m_Instance != null &&
+                SketchControlsScript.m_Instance.UserPaletteHidden;
+            m_WristIconMat.color = hidden
+                ? new Color(0.45f, 0.45f, 0.5f, 0.92f)
+                : new Color(0.1f, 0.75f, 0.7f, 0.95f);
+            m_WristIconText.text = hidden ? "팔레트 OFF" : "팔레트 ON";
+            if (!m_WristIcon.activeSelf) m_WristIcon.SetActive(true);
+
+            // Tap: right index fingertip touches the icon.
+            bool rightTip = m_Hands.rightHand.isTracked &&
+                TryJoint(m_Hands.rightHand, XRHandJointID.IndexTip,
+                    out Vector3 tipLocal);
+            if (rightTip)
+            {
+                float dist = Vector3.Distance(
+                    TrackingToWorld(tipLocal), iconPos);
+                if (dist > 0.075f) m_WristPressArmed = true;
+                else if (dist < 0.042f && m_WristPressArmed &&
+                         Time.time >= m_WristPressCooldownUntil &&
+                         SketchControlsScript.m_Instance != null)
+                {
+                    m_WristPressArmed = false;
+                    m_WristPressCooldownUntil = Time.time + 0.6f;
+                    SketchControlsScript.m_Instance.ToggleUserPalette();
+                }
+            }
+        }
+
+        private void EnsureWristIcon()
+        {
+            if (m_WristIcon != null) return;
+            m_WristIcon = new GameObject("PaletteWristIcon");
+            DontDestroyOnLoad(m_WristIcon);
+            // Round watch-face disc generated in code.
+            var tex = new Texture2D(128, 128, TextureFormat.RGBA32, false);
+            for (int y = 0; y < 128; y++)
+            for (int x = 0; x < 128; x++)
+            {
+                float dx = (x - 63.5f) / 63.5f, dy = (y - 63.5f) / 63.5f;
+                float d = Mathf.Sqrt(dx * dx + dy * dy);
+                Color c = d > 1f ? Color.clear
+                    : d > 0.86f ? Color.white
+                    : new Color(1f, 1f, 1f, 0.92f);
+                tex.SetPixel(x, y, c);
+            }
+            tex.Apply();
+            var quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            quad.name = "WristDisc";
+            Destroy(quad.GetComponent<Collider>());
+            quad.transform.SetParent(m_WristIcon.transform, false);
+            quad.transform.localScale = new Vector3(0.058f, 0.058f, 1f);
+            Shader sh = Shader.Find("Sprites/Default") ??
+                Shader.Find("Unlit/Color");
+            m_WristIconMat = new Material(sh) { mainTexture = tex };
+            quad.GetComponent<MeshRenderer>().material = m_WristIconMat;
+            var textGo = new GameObject("WristText");
+            textGo.transform.SetParent(m_WristIcon.transform, false);
+            textGo.transform.localPosition = new Vector3(0f, 0f, -0.004f);
+            m_WristIconText = textGo.AddComponent<TextMeshPro>();
+            m_WristIconText.fontSize = 0.016f;
+            m_WristIconText.alignment = TextAlignmentOptions.Center;
+            m_WristIconText.verticalAlignment =
+                VerticalAlignmentOptions.Middle;
+            m_WristIconText.color = Color.white;
+            m_WristIconText.rectTransform.sizeDelta =
+                new Vector2(0.11f, 0.03f);
+        }
+
         public float RateScale { get; private set; } = 1f;
         public float SizeScale { get; private set; } = 1f;
         public string Status { get; private set; } =
@@ -662,6 +803,8 @@ namespace TiltBrush
         {
             if (s_Instance != null && s_Instance != this) { Destroy(gameObject); return; }
             s_Instance = this;
+            PaletteToggleEnabled =
+                PlayerPrefs.GetInt("XrBrushPaletteToggle", 1) != 0;
             BuildParticleSystem();
         }
 
@@ -1716,6 +1859,7 @@ namespace TiltBrush
             }
             else m_BlackSince = -1f;
             UpdateHud();
+            UpdatePaletteToggle();
             if (!IsOn || m_Ps == null) return;
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
             if (dt <= 0f) return;
