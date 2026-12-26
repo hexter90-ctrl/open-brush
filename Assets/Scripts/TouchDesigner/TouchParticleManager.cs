@@ -74,9 +74,14 @@ namespace TiltBrush
         private readonly Vector3[] m_PrevPos = new Vector3[4];
         private readonly bool[] m_PrevValid = new bool[4];
         private readonly string[] m_HandSource = { "NO", "NO" };
-        private Vector3 m_PersonAnchor;
-        private Vector3 m_PersonAnchorRight = Vector3.right;
+        // World-fixed outline plane: set once when motion is first seen
+        // (head pose at that moment), then never follows the headset.
+        // Boundary cells are ray-projected from the current camera onto
+        // this plane, so turning the head keeps particles on the person.
+        private Vector3 m_PersonPlanePoint;
+        private Vector3 m_PersonPlaneNormal = Vector3.back;
         private bool m_PersonAnchorValid;
+        private float m_LastMotionTime = -10f;
         private Material m_MatAdditive;
         private Material m_MatNormal;
         private Texture m_GlowTexture;
@@ -430,7 +435,7 @@ namespace TiltBrush
             {
                 if (m_Ps != null) m_Ps.Clear();
                 StopPcaCamera();
-                m_PersonAnchorValid = false;
+                m_PersonAnchorValid = false; m_LastMotionTime = -10f;
             }
             Status = on
                 ? "켜짐. 손을 움직여 보세요.\n소리 모드는 오디오 반응도 켜야 해요."
@@ -453,7 +458,7 @@ namespace TiltBrush
             else
             {
                 StopPcaCamera();
-                m_PersonAnchorValid = false;
+                m_PersonAnchorValid = false; m_LastMotionTime = -10f;
             }
             StateChanged?.Invoke();
         }
@@ -919,38 +924,34 @@ namespace TiltBrush
                 Camera cam = App.VrSdk != null ? App.VrSdk.GetVrCamera() : Camera.main;
                 if (cam != null)
                 {
-                    Vector3 fwd = cam.transform.forward; fwd.y = 0f;
-                    if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
-                    fwd.Normalize();
-                    Vector3 right = Vector3.Cross(Vector3.up, fwd);
-                    Vector3 desired = cam.transform.position + fwd * 1.8f;
-                    desired.y = Mathf.Max(0.4f, cam.transform.position.y - 0.3f);
-                    // World-anchored + smoothed: the outline plane does
-                    // not chase every head movement. It only drifts
-                    // toward the desired spot, faster when far off.
-                    if (!m_PersonAnchorValid)
-                    {
-                        m_PersonAnchor = desired;
-                        m_PersonAnchorRight = right;
-                        m_PersonAnchorValid = true;
-                    }
-                    else
-                    {
-                        float dist = Vector3.Distance(m_PersonAnchor, desired);
-                        float k = 1f - Mathf.Exp(-dt * (dist > 0.8f ? 1.2f : 0.25f));
-                        m_PersonAnchor = Vector3.Lerp(m_PersonAnchor, desired, k);
-                        m_PersonAnchorRight = Vector3.Slerp(
-                            m_PersonAnchorRight, right, k).normalized;
-                    }
                     bool motionActive = PcaFramesFlowing && m_MotionBlobs.Count > 0;
-                    if (motionActive && !m_WasMotionActive)
-                        Burst(m_PersonAnchor, 40, 0.5f);
-                    m_WasMotionActive = motionActive;
-                    // No ring, no centre placeholder. No motion = no
-                    // person particles (status line explains why).
                     if (motionActive)
-                        EmitMotionSilhouette(m_PersonAnchor, m_PersonAnchorRight,
-                            def, audio, dt);
+                    {
+                        if (!m_PersonAnchorValid)
+                        {
+                            // Anchor the outline plane in WORLD space at
+                            // the person, using the head pose right now.
+                            // After this it does not move with the headset.
+                            Vector3 fwd = cam.transform.forward; fwd.y = 0f;
+                            if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward;
+                            fwd.Normalize();
+                            m_PersonPlanePoint = cam.transform.position + fwd * 1.8f;
+                            m_PersonPlanePoint.y = Mathf.Max(
+                                0.4f, cam.transform.position.y - 0.3f);
+                            m_PersonPlaneNormal = -fwd;
+                            m_PersonAnchorValid = true;
+                            Burst(m_PersonPlanePoint, 40, 0.5f);
+                        }
+                        m_LastMotionTime = Time.time;
+                        EmitMotionSilhouette(cam, def, audio, dt);
+                    }
+                    else if (Time.time - m_LastMotionTime > 3f)
+                    {
+                        // Person gone/still for a while: next motion
+                        // re-anchors at wherever they are then.
+                        m_PersonAnchorValid = false;
+                    }
+                    m_WasMotionActive = motionActive;
                 }
             }
 
@@ -1005,11 +1006,13 @@ namespace TiltBrush
         private static Color ScaledAlpha(Color c, float a)
         { c.a *= a; return c; }
 
-        // Motion boundary cells -> particles on a 1.7x1.3 m plane 1.5 m ahead.
-        // Fixed distance and approximate FOV: an approximation, labelled
-        // as such in the panel status.
-        private void EmitMotionSilhouette(Vector3 center, Vector3 right,
-            PresetDef def, float audio, float dt)
+        // Motion boundary cells -> world points: cast a ray from the
+        // current camera through each outline cell and intersect the
+        // world-fixed person plane. Head turns move the rays, not the
+        // plane, so particles stay on the person. Fixed 1.8 m plane
+        // distance and approximate FOV are the known limits.
+        private void EmitMotionSilhouette(Camera cam, PresetDef def,
+            float audio, float dt)
         {
             float drive = Mode == TouchFxMode.Follow
                 ? 1.2f : 0.7f + audio * 1.6f;
@@ -1018,16 +1021,25 @@ namespace TiltBrush
             if (count <= 0) return;
             m_EmitAccum[3] -= count;
             float sizeBoost = (Mode == TouchFxMode.Follow ? 1f : 1f + audio * 1.2f) * 0.9f;
+            Vector3 origin = cam.transform.position;
             for (int i = 0; i < count; i++)
             {
                 // Equal share per blob so one big/close person does not
                 // starve the others.
                 var blob = m_MotionBlobs[UnityEngine.Random.Range(0, m_MotionBlobs.Count)];
                 Vector2 cell = blob[UnityEngine.Random.Range(0, blob.Count)];
-                Vector3 pos = center
-                    + right * (cell.x * 0.85f + UnityEngine.Random.Range(-0.03f, 0.03f))
-                    + Vector3.up * (-cell.y * 0.65f + UnityEngine.Random.Range(-0.03f, 0.03f));
-                EmitOne(pos, def, sizeBoost, 0.5f, 0.55f); // translucent: never blocks the person
+                // Cell (-1..1) -> camera ray. Image y grows downward,
+                // hence -cell.y. tan(FOV/2) approx for the PCA camera.
+                Vector3 dirLocal = new Vector3(cell.x * 0.47f, -cell.y * 0.36f, 1f);
+                Vector3 dir = cam.transform.TransformDirection(dirLocal).normalized;
+                float denom = Vector3.Dot(dir, m_PersonPlaneNormal);
+                if (Mathf.Abs(denom) < 0.05f) continue;
+                float t = Vector3.Dot(m_PersonPlanePoint - origin,
+                    m_PersonPlaneNormal) / denom;
+                if (t < 0.4f || t > 4f) continue;
+                Vector3 pos = origin + dir * t
+                    + UnityEngine.Random.insideUnitSphere * 0.02f;
+                EmitOne(pos, def, sizeBoost, 0.5f, 0.55f);
             }
         }
 
