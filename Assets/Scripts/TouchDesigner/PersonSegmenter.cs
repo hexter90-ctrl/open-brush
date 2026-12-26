@@ -26,6 +26,8 @@ namespace TiltBrush
         public string Status { get; private set; } = "ML: 미초기화";
         public float LastInferenceMs { get; private set; }
         public float MaskCoverage { get; private set; }
+        public float MaskMax { get; private set; }
+        public int InferenceCount { get; private set; }
         public long LastMaskTicks { get; private set; }
         public bool MaskFresh =>
             LastMaskTicks != 0 &&
@@ -155,13 +157,24 @@ namespace TiltBrush
                 LastInferenceMs = (float)sw.Elapsed.TotalMilliseconds;
                 Marshal.Copy(m_OutputAddr, m_Output, 0, m_Output.Length);
 #endif
+                // Output is a logit (sigmoid applied by the MediaPipe
+                // graph, not in the model), so person = logit > 0
+                // (probability > 0.5). The old > 0.5 cut silently
+                // dropped weak-but-real people.
                 int person = 0;
+                float max = float.MinValue;
                 for (int i = 0; i < m_Output.Length; i++)
-                    if (m_Output[i] > 0.5f) person++;
+                {
+                    if (m_Output[i] > 0f) person++;
+                    if (m_Output[i] > max) max = m_Output[i];
+                }
                 MaskCoverage = person / (float)m_Output.Length;
+                MaskMax = max;
+                InferenceCount++;
                 lock (m_MaskLock) Array.Copy(m_Output, m_Mask, m_Output.Length);
                 LastMaskTicks = DateTime.UtcNow.Ticks;
-                Status = $"ML: {LastInferenceMs:0}ms 마스크 {MaskCoverage * 100f:0}%";
+                Status = $"ML: 추론 {InferenceCount}회 {LastInferenceMs:0}ms " +
+                    $"마스크 {MaskCoverage * 100f:0.0}% 최대 {MaskMax:0.0}";
                 return true;
             }
             catch (Exception e)

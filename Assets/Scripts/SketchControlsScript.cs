@@ -5093,7 +5093,7 @@ namespace TiltBrush
                     TouchParticleManager.Instance.SetTarget((TouchFxTarget)iParam1);
                     break;
                 case GlobalCommands.TouchFxPcaProbe:
-                    TouchParticleManager.Instance.ProbePca(requestPermission: true);
+                    TouchParticleManager.Instance.RestartPca();
                     break;
                 case GlobalCommands.TouchFxPage:
                     TouchParticleManager.Instance.ChangePanelPage(iParam1);

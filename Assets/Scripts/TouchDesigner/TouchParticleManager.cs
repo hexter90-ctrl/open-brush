@@ -137,6 +137,23 @@ namespace TiltBrush
         private int m_FrameCount;
         private long m_LastFrameTicks;
         private volatile string m_PendingPcaStatus;
+        // Diagnostics (touchfx6): every stage of the person pipeline
+        // counted and shown on the panel, so one glance tells apart
+        // no-permission / camera-not-open / no-frames / frame-errors /
+        // ML-dead / ML-empty-mask / no-blobs. Previously the image
+        // listener swallowed every exception and the status line
+        // could sit blank with no clue which stage died.
+        private volatile int m_ImgNullCount;
+        private volatile int m_ImgErrorCount;
+        private volatile string m_ImgLastError = "";
+        private volatile string m_CamState = "미시작";
+        private volatile string m_CamIds = "";
+        private volatile string m_PermState = "미확인";
+        private float m_CamStartTime = -1f;
+        private float m_LastWatchdogRestart = -10f;
+        private int m_WatchdogRestarts;
+        private float m_MlEmptySince = -1f;
+        public bool MlEmptyFallback { get; private set; }
 
         // ML segmentation: latest YUV frame copied by the camera
         // thread, inference on a worker thread, mask read on main.
@@ -200,6 +217,31 @@ namespace TiltBrush
         public bool PcaFramesFlowing =>
             m_LastFrameTicks != 0 &&
             DateTime.UtcNow.Ticks - m_LastFrameTicks < TimeSpan.TicksPerSecond;
+
+        // One-glance diagnosis for the panel status area. Never empty.
+        public string DiagStatus
+        {
+            get
+            {
+                string frameAge = m_LastFrameTicks == 0 ? "없음"
+                    : $"{(DateTime.UtcNow.Ticks - m_LastFrameTicks) / (double)TimeSpan.TicksPerSecond:0.0}초 전";
+                string line1 = Target == TouchFxTarget.Hands
+                    ? HandState
+                    : $"인물 덩어리 {MotionBlobCount}개 · 프레임 {m_FrameCount} ({frameAge})";
+                string line2 =
+                    $"권한 {m_PermState} · 카메라 {m_CamState}" +
+                    (m_WatchdogRestarts > 0 ? $" (재시작 {m_WatchdogRestarts}회)" : "") +
+                    (m_CamIds.Length > 0 ? $" [{m_CamIds}]" : "") +
+                    (m_ImgErrorCount > 0
+                        ? $" · 프레임오류 {m_ImgErrorCount} {m_ImgLastError}" : "") +
+                    (m_ImgNullCount > 0 ? $" · 빈프레임 {m_ImgNullCount}" : "");
+                string line3 = !UseMlDetect
+                    ? "인식: 움직임 차분"
+                    : MlStatus + (MlEmptyFallback
+                        ? " · 마스크 비어 움직임 폴백 중" : "");
+                return line1 + "\n" + line2 + "\n" + line3;
+            }
+        }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         private AndroidJavaObject m_CamThread;
@@ -624,25 +666,48 @@ namespace TiltBrush
         // PCA: HEADSET_CAMERA permission, then Camera2 frame capture.
         // Passthrough must be enabled on the headset for frames to flow
         // (Meta requirement, Horizon OS v74+, Quest 3/3S).
+        // Panel PCA button: force a clean restart (the old probe was
+        // a no-op when the camera claimed to be running but no
+        // frames arrived).
+        public void RestartPca()
+        {
+            m_WatchdogRestarts = 0;
+            m_CamState = "수동 재시작";
+            StopPcaCamera();
+            ProbePca(requestPermission: true);
+        }
+
         public void ProbePca(bool requestPermission)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             const string kPerm = "horizonos.permission.HEADSET_CAMERA";
             if (!Permission.HasUserAuthorizedPermission(kPerm))
             {
+                m_PermState = requestPermission ? "요청 중" : "없음";
+                m_CamState = "권한 대기";
                 PcaStatus = "PCA: 카메라 권한 없음\n권한 창이 뜨면 허용해 주세요";
                 if (requestPermission)
                 {
                     var cb = new PermissionCallbacks();
                     cb.PermissionGranted += _ =>
                     {
+                        m_PermState = "허용됨";
                         PcaStatus = "PCA: 권한 허용됨\n카메라 여는 중...";
                         StartPcaCamera();
                         StateChanged?.Invoke();
                     };
                     cb.PermissionDenied += _ =>
                     {
+                        m_PermState = "거부됨";
+                        m_CamState = "권한 거부";
                         PcaStatus = "PCA: 권한 거부됨\n설정 > 앱 > XR Brush > 권한\n> 헤드셋 카메라 허용 후 다시 눌러 주세요";
+                        StateChanged?.Invoke();
+                    };
+                    cb.PermissionDeniedAndDontAskAgain += _ =>
+                    {
+                        m_PermState = "거부 고정";
+                        m_CamState = "권한 거부 고정";
+                        PcaStatus = "PCA: 권한 거부 고정\n설정 > 앱 > XR Brush > 권한\n> 헤드셋 카메라 허용 후 다시 눌러 주세요";
                         StateChanged?.Invoke();
                     };
                     Permission.RequestUserPermission(kPerm, cb);
@@ -650,6 +715,7 @@ namespace TiltBrush
                 StateChanged?.Invoke();
                 return;
             }
+            m_PermState = "허용됨";
             StartPcaCamera();
 #else
             PcaStatus = "PCA: 퀘스트 실기에서만 확인 가능";
@@ -669,6 +735,7 @@ namespace TiltBrush
             m_CamStarting = false; m_CamRunning = false;
 #endif
             m_LastFrameTicks = 0;
+            m_CamStartTime = -1f;
             m_MotionCells.Clear();
             m_MotionBlobs.Clear(); m_BlobCells.Clear();
             m_BackgroundInit = false;
@@ -679,6 +746,8 @@ namespace TiltBrush
         {
             if (m_CamRunning || m_CamStarting) return;
             m_CamStarting = true;
+            m_CamState = "여는 중";
+            m_CamStartTime = Time.time;
             try
             {
                 m_CamThread = new AndroidJavaObject("android.os.HandlerThread", "XrBrushPca");
@@ -706,6 +775,7 @@ namespace TiltBrush
                     // Quest 3 passthrough RGB cameras are typically 50/51;
                     // prefer 50, else first id. The status line shows which.
                     chosenId = Array.IndexOf(ids, "50") >= 0 ? "50" : ids[0];
+                    m_CamIds = allIds + "→" + chosenId;
                     PcaStatus = $"PCA: 카메라 [{allIds}] 중 {chosenId} 여는 중...";
                     mgr.Call("openCamera", chosenId, new DeviceCallback(this), m_CamHandler);
                 }
@@ -713,6 +783,7 @@ namespace TiltBrush
             catch (Exception e)
             {
                 m_CamStarting = false;
+                m_CamState = "열기 실패: " + e.Message;
                 PcaStatus = "PCA: 카메라 열기 실패\n" + e.Message +
                     "\n패스스루가 켜져 있는지 확인해 주세요";
                 StopPcaCamera();
@@ -737,22 +808,27 @@ namespace TiltBrush
                         device.Call("createCaptureSession", list,
                             new SessionCallback(m_Mgr), m_Mgr.m_CamHandler);
                     }
+                    m_Mgr.m_CamState = "열림·세션 만드는 중";
                     m_Mgr.m_PendingPcaStatus = "PCA: 카메라 열림\n촬영 세션 만드는 중...";
                 }
                 catch (Exception e)
                 {
+                    m_Mgr.m_CamState = "세션 생성 실패: " + e.Message;
+                    m_Mgr.m_CamStarting = false;
                     m_Mgr.m_PendingPcaStatus = "PCA: 세션 생성 실패\n" + e.Message;
                 }
             }
 
             public void onDisconnected(AndroidJavaObject device)
             {
+                m_Mgr.m_CamState = "연결 끊김";
                 m_Mgr.m_PendingPcaStatus = "PCA: 카메라 연결 끊김\n인물앞 버튼을 다시 눌러 주세요";
                 m_Mgr.m_CamRunning = false; m_Mgr.m_CamStarting = false;
             }
 
             public void onError(AndroidJavaObject device, int error)
             {
+                m_Mgr.m_CamState = $"오류 {error}";
                 m_Mgr.m_PendingPcaStatus = $"PCA: 카메라 오류 {error}\n패스스루 켜짐/권한 확인 후 다시 눌러 주세요";
                 m_Mgr.m_CamRunning = false; m_Mgr.m_CamStarting = false;
             }
@@ -780,10 +856,12 @@ namespace TiltBrush
                     }
                     m_Mgr.m_CamRunning = true;
                     m_Mgr.m_CamStarting = false;
+                    m_Mgr.m_CamState = "촬영 중·프레임 대기";
                     m_Mgr.m_PendingPcaStatus = "PCA: 프레임 받는 중\n앞에서 움직여 보세요";
                 }
                 catch (Exception e)
                 {
+                    m_Mgr.m_CamState = "촬영 시작 실패: " + e.Message;
                     m_Mgr.m_PendingPcaStatus = "PCA: 촬영 시작 실패\n" + e.Message;
                     m_Mgr.m_CamStarting = false;
                 }
@@ -791,6 +869,7 @@ namespace TiltBrush
 
             public void onConfigureFailed(AndroidJavaObject session)
             {
+                m_Mgr.m_CamState = "세션 설정 실패";
                 m_Mgr.m_PendingPcaStatus = "PCA: 세션 설정 실패\n인물앞 버튼을 다시 눌러 주세요";
                 m_Mgr.m_CamStarting = false;
             }
@@ -808,10 +887,20 @@ namespace TiltBrush
                 try
                 {
                     image = reader.Call<AndroidJavaObject>("acquireLatestImage");
-                    if (image == null) return;
+                    if (image == null)
+                    {
+                        Interlocked.Increment(ref m_Mgr.m_ImgNullCount);
+                        return;
+                    }
                     m_Mgr.ReadYPlane(image);
                 }
-                catch { /* drop frame; status shows frame flow */ }
+                catch (Exception e)
+                {
+                    // Never swallow silently: a per-frame exception
+                    // here looks exactly like "person not detected".
+                    Interlocked.Increment(ref m_Mgr.m_ImgErrorCount);
+                    m_Mgr.m_ImgLastError = e.GetType().Name + ": " + e.Message;
+                }
                 finally
                 {
                     try { image?.Call("close"); } catch { }
@@ -882,6 +971,7 @@ namespace TiltBrush
             }
             Interlocked.Increment(ref m_FrameCount);
             m_LastFrameTicks = DateTime.UtcNow.Ticks;
+            m_CamState = $"프레임 수신 {width}x{height}";
         }
 
         // Copy one image plane (stride * rows bytes) out of its direct
@@ -927,9 +1017,28 @@ namespace TiltBrush
             if (UseMlDetect && m_Segmenter.MaskFresh &&
                 m_Segmenter.CopyMask(m_MaskCopy))
             {
+                // A fresh-but-empty mask must not block the motion
+                // fallback forever: if ML sees nobody for 2 s while
+                // frames flow, run motion too and use its blobs.
+                if (m_Segmenter.MaskCoverage < 0.003f)
+                {
+                    if (m_MlEmptySince < 0f) m_MlEmptySince = Time.time;
+                    if (Time.time - m_MlEmptySince > 2f)
+                    {
+                        MlEmptyFallback = true;
+                        ProcessMotionMask();
+                        return;
+                    }
+                }
+                else
+                {
+                    m_MlEmptySince = -1f;
+                    MlEmptyFallback = false;
+                }
                 ProcessMlMask();
                 return;
             }
+            MlEmptyFallback = false;
             bool mlExpected = UseMlDetect && m_Segmenter.Ready &&
                 m_PersonCamStartTime > 0f &&
                 Time.time - m_PersonCamStartTime < 3f;
@@ -958,7 +1067,7 @@ namespace TiltBrush
                 for (int gx = 0; gx < GridW; gx++)
                 {
                     int mx = gx * S / GridW;
-                    mask[gy * GridW + gx] = m_MaskCopy[my * S + mx] > 0.5f;
+                    mask[gy * GridW + gx] = m_MaskCopy[my * S + mx] > 0f; // logit
                 }
             }
             // A person blob on this grid is at least a few dozen cells;
@@ -1150,6 +1259,22 @@ namespace TiltBrush
                 m_PendingPcaStatus = null;
                 PcaStatus = pending;
                 StateChanged?.Invoke();
+            }
+            // Camera watchdog: person target selected but no frame
+            // for 5 s (never opened, stuck starting, or stream died)
+            // -> restart instead of sitting dead until reinstall.
+            // A stuck m_CamRunning previously made re-pressing the
+            // person button a no-op.
+            if (IsOn && Target != TouchFxTarget.Hands &&
+                !PcaFramesFlowing &&
+                Time.time - m_LastWatchdogRestart > 5f &&
+                (m_CamStartTime < 0f || Time.time - m_CamStartTime > 5f))
+            {
+                m_LastWatchdogRestart = Time.time;
+                m_WatchdogRestarts++;
+                m_CamState = $"프레임 없음·재시작 {m_WatchdogRestarts}회";
+                StopPcaCamera();
+                ProbePca(requestPermission: false);
             }
             if (!IsOn || m_Ps == null) return;
             float dt = Mathf.Min(Time.deltaTime, 0.05f);

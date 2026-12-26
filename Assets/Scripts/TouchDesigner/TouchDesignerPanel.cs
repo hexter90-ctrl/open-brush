@@ -34,7 +34,7 @@ namespace TiltBrush
             BuildWidgets();
             TouchParticleManager.Instance.StateChanged += RefreshState;
             RefreshState();
-            InvokeRepeating(nameof(RefreshState), 1f, 1f);
+            InvokeRepeating(nameof(RefreshState), 0.5f, 0.5f);
         }
 
         private void OnDestroy()
@@ -112,8 +112,8 @@ namespace TiltBrush
                 Cmd, -1, new Vector3(0f, 0.20f, z), wide));
             AddToPage(2, BuildSlider(parent, new Vector3(0f, 0.02f, -0.04f), "Size 크기",
                 0.3f, 10f, 1f, v => TouchParticleManager.Instance.SetSizeScale(v.z)));
-            AddToPage(2, CreateButton(parent, "PCA 인물카메라 켜기",
-                "패스스루 카메라 권한/프레임 확인",
+            AddToPage(2, CreateButton(parent, "PCA 인물카메라 재시작",
+                "패스스루 카메라 강제 재시작/권한 확인",
                 SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1,
                 new Vector3(0f, -0.22f, z), wide));
             m_DetectButton = CreateButton(parent, "인물인식: ML 세그멘테이션",
@@ -132,14 +132,21 @@ namespace TiltBrush
                 SketchControlsScript.GlobalCommands.TouchFxPage, 1,
                 new Vector3(0.57f, -0.52f, z), third);
 
-            // Small one-line status
-            m_StatusButton = CreateButton(parent, "", "상태",
-                Cmd, -1, new Vector3(0f, -0.74f, z), new Vector3(1.95f, 0.55f, 1f));
+            // Diagnostics: big, bright, inside the panel bounds.
+            // touchfx5 sat at y=-0.74 in 4.5pt with no background and
+            // read as blank on the headset. Never empty: seeded here
+            // and set first in RefreshState.
+            m_StatusButton = CreateButton(parent, "상태: 대기 중",
+                "진단 상태", Cmd, -1,
+                new Vector3(0f, -0.70f, z), new Vector3(1.95f, 0.85f, 1f));
+            m_StatusButton.m_ColorSelected = new Color(0.05f, 0.25f, 0.35f, 0.95f);
+            m_StatusButton.SetButtonSelected(true);
             var text = m_StatusButton.GetComponentInChildren<TextMeshPro>();
             if (text != null)
             {
-                text.fontSize = 4.5f;
+                text.fontSize = 6.5f;
                 text.textWrappingMode = TextWrappingModes.Normal;
+                text.color = Color.white;
             }
             m_Built = true;
         }
@@ -189,6 +196,19 @@ namespace TiltBrush
         {
             if (!m_Built) return;
             var m = TouchParticleManager.Instance;
+            // Status first, isolated: a failure in any other widget
+            // refresh must never leave the diagnosis blank.
+            try
+            {
+                string diag = m.DiagStatus;
+                m_StatusButton.ButtonLabel =
+                    string.IsNullOrEmpty(diag) ? "상태: (진단 없음)" : diag;
+                m_StatusButton.SetButtonSelected(true);
+            }
+            catch (System.Exception e)
+            {
+                m_StatusButton.ButtonLabel = "상태 오류: " + e.Message;
+            }
             for (int p = 0; p < 3; p++)
                 foreach (var go in m_Pages[p])
                     if (go != null) go.SetActive(p == m.PanelPage);
@@ -208,15 +228,6 @@ namespace TiltBrush
             m_DetectButton.ButtonLabel = m.UseMlDetect
                 ? "인물인식: ML 세그멘테이션" : "인물인식: 움직임 차분";
             m_DetectButton.SetButtonSelected(m.UseMlDetect);
-            string pca = m.PcaFramesFlowing
-                ? $"PCA OK · 덩어리 {m.MotionBlobCount}"
-                : m.PcaStatus.Split('\n')[0];
-            // Person target: show ML diagnostics (inference ms, mask
-            // coverage, or the failure reason) instead of hand state,
-            // so a dead ML path is visible in one look.
-            m_StatusButton.ButtonLabel = m.Target != TouchFxTarget.Hands
-                ? pca + " · " + m.MlStatus
-                : m.HandState + " · " + pca;
         }
     }
 }
