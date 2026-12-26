@@ -465,9 +465,10 @@ namespace TiltBrush
             if (!m_WristIcon.activeSelf) m_WristIcon.SetActive(true);
 
             // Tap: right index fingertip touches the icon.
+            Vector3 tipLocal = Vector3.zero;
             bool rightTip = m_Hands.rightHand.isTracked &&
                 TryJoint(m_Hands.rightHand, XRHandJointID.IndexTip,
-                    out Vector3 tipLocal);
+                    out tipLocal);
             if (rightTip)
             {
                 float dist = Vector3.Distance(
