@@ -1295,7 +1295,15 @@ namespace TiltBrush
                     }
                     m_CamIds = allIds + "->" + chosenId + " " + tagInfo.Trim();
                     PcaStatus = $"PCA: 카메라 [{allIds}] 중 {chosenId} 여는 중...";
-                    mgr.Call("openCamera", chosenId, new DeviceCallback(this), m_CamHandler);
+                    // CameraDevice.StateCallback is an abstract class:
+                    // AndroidJavaProxy cannot implement it. Go through
+                    // the Java bridge (CameraBridge.java), which
+                    // subclasses it and forwards to our interface.
+                    using (var bridge = new AndroidJavaClass(
+                               "com.hexter.xrbrush.CameraBridge"))
+                    using (var callback = bridge.CallStatic<AndroidJavaObject>(
+                               "deviceCallback", new CameraListener(this)))
+                        mgr.Call("openCamera", chosenId, callback, m_CamHandler);
                 }
             }
             catch (Exception e)
@@ -1329,23 +1337,29 @@ namespace TiltBrush
             catch { return -999; }
         }
 
-        private class DeviceCallback : AndroidJavaProxy
+        // Implements CameraBridge.Listener (a real interface, so
+        // AndroidJavaProxy works) -- see CameraBridge.java.
+        private class CameraListener : AndroidJavaProxy
         {
             private readonly TouchParticleManager m_Mgr;
-            public DeviceCallback(TouchParticleManager mgr)
-                : base("android.hardware.camera2.CameraDevice$StateCallback") { m_Mgr = mgr; }
+            public CameraListener(TouchParticleManager mgr)
+                : base("com.hexter.xrbrush.CameraBridge$Listener") { m_Mgr = mgr; }
 
-            public void onOpened(AndroidJavaObject device)
+            public void onCameraOpened(AndroidJavaObject device)
             {
                 try
                 {
                     m_Mgr.m_CamDevice = device;
                     using (var surface = m_Mgr.m_ImageReader.Call<AndroidJavaObject>("getSurface"))
                     using (var list = new AndroidJavaObject("java.util.ArrayList"))
+                    using (var bridge = new AndroidJavaClass(
+                               "com.hexter.xrbrush.CameraBridge"))
+                    using (var callback = bridge.CallStatic<AndroidJavaObject>(
+                               "sessionCallback", new CameraListener(m_Mgr)))
                     {
                         list.Call<bool>("add", surface);
                         device.Call("createCaptureSession", list,
-                            new SessionCallback(m_Mgr), m_Mgr.m_CamHandler);
+                            callback, m_Mgr.m_CamHandler);
                     }
                     m_Mgr.m_CamState = "열림·세션 만드는 중";
                     m_Mgr.m_PendingPcaStatus = "PCA: 카메라 열림\n촬영 세션 만드는 중...";
@@ -1358,28 +1372,21 @@ namespace TiltBrush
                 }
             }
 
-            public void onDisconnected(AndroidJavaObject device)
+            public void onCameraDisconnected()
             {
                 m_Mgr.m_CamState = "연결 끊김";
                 m_Mgr.m_PendingPcaStatus = "PCA: 카메라 연결 끊김\n인물앞 버튼을 다시 눌러 주세요";
                 m_Mgr.m_CamRunning = false; m_Mgr.m_CamStarting = false;
             }
 
-            public void onError(AndroidJavaObject device, int error)
+            public void onCameraError(int error)
             {
                 m_Mgr.m_CamState = $"오류 {error}";
                 m_Mgr.m_PendingPcaStatus = $"PCA: 카메라 오류 {error}\n패스스루 켜짐/권한 확인 후 다시 눌러 주세요";
                 m_Mgr.m_CamRunning = false; m_Mgr.m_CamStarting = false;
             }
-        }
 
-        private class SessionCallback : AndroidJavaProxy
-        {
-            private readonly TouchParticleManager m_Mgr;
-            public SessionCallback(TouchParticleManager mgr)
-                : base("android.hardware.camera2.CameraCaptureSession$StateCallback") { m_Mgr = mgr; }
-
-            public void onConfigured(AndroidJavaObject session)
+            public void onSessionConfigured(AndroidJavaObject session)
             {
                 try
                 {
@@ -1406,7 +1413,7 @@ namespace TiltBrush
                 }
             }
 
-            public void onConfigureFailed(AndroidJavaObject session)
+            public void onSessionConfigureFailed()
             {
                 m_Mgr.m_CamState = "세션 설정 실패";
                 m_Mgr.m_PendingPcaStatus = "PCA: 세션 설정 실패\n인물앞 버튼을 다시 눌러 주세요";
