@@ -85,8 +85,117 @@ namespace TiltBrush
         public int PanelPage { get; private set; }
         public void ChangePanelPage(int delta)
         {
-            PanelPage = (PanelPage + delta + 3) % 3;
+            PanelPage = (PanelPage + delta + 4) % 4;
             StateChanged?.Invoke();
+        }
+
+        // Hand gestures -> particle preset switch + burst at the hand.
+        // Opt-in, default OFF; only fires while particles are ON.
+        // Mapping is chosen on panel page 4 (tap a gesture to cycle
+        // its preset). Detection is joint-distance based on
+        // XRHandSubsystem (pinch / fist / open hand / index point),
+        // edge-triggered with a hold requirement and cooldown so a
+        // held pose fires once.
+        public static readonly string[] GestureLabels =
+            { "핀치", "주먹", "손펴기", "검지 가리키기" };
+        public bool GestureEnabled { get; private set; }
+        private readonly int[] m_GesturePreset = { 0, 1, 4, 12 }; // firefly/flame/starlight/frost
+        public string LastGesture { get; private set; } = "없음";
+        private int m_GestureCandidate = -1;
+        private int m_GestureCandidateCount;
+        private int m_GestureActive = -1;
+        private float m_GestureCooldownUntil;
+        private float m_NextGestureCheck;
+        public void ToggleGesture()
+        {
+            GestureEnabled = !GestureEnabled;
+            m_GestureCandidate = -1; m_GestureActive = -1;
+            Status = GestureEnabled
+                ? "제스처 켜짐: 핀치/주먹/손펴기/검지로 프리셋 전환"
+                : "제스처 꺼짐";
+            StateChanged?.Invoke();
+        }
+        public void CycleGesturePreset(int gesture)
+        {
+            if (gesture < 0 || gesture > 3) return;
+            m_GesturePreset[gesture] =
+                (m_GesturePreset[gesture] + 1) % PresetLabels.Length;
+            StateChanged?.Invoke();
+        }
+        public string GestureMappingLabel(int gesture) =>
+            GestureLabels[gesture] + " → " +
+            PresetLabels[m_GesturePreset[gesture]];
+
+        private bool TryJoint(XRHand hand, XRHandJointID id, out Vector3 pos)
+        {
+            pos = Vector3.zero;
+            if (!hand.isTracked) return false;
+            if (!hand.GetJoint(id).TryGetPose(out Pose pose)) return false;
+            pos = pose.position; // tracking space; distances only
+            return true;
+        }
+
+        // -1 none, else 0 pinch / 1 fist / 2 open / 3 point.
+        private int ClassifyGesture(XRHand hand, out Vector3 palmWorld)
+        {
+            palmWorld = Vector3.zero;
+            if (!TryJoint(hand, XRHandJointID.Palm, out Vector3 palm))
+                return -1;
+            palmWorld = TrackingToWorld(palm);
+            if (!TryJoint(hand, XRHandJointID.ThumbTip, out Vector3 thumb) ||
+                !TryJoint(hand, XRHandJointID.IndexTip, out Vector3 index) ||
+                !TryJoint(hand, XRHandJointID.MiddleTip, out Vector3 middle) ||
+                !TryJoint(hand, XRHandJointID.RingTip, out Vector3 ring) ||
+                !TryJoint(hand, XRHandJointID.LittleTip, out Vector3 little))
+                return -1;
+            float dIndex = Vector3.Distance(index, palm);
+            float dMiddle = Vector3.Distance(middle, palm);
+            float dRing = Vector3.Distance(ring, palm);
+            float dLittle = Vector3.Distance(little, palm);
+            if (Vector3.Distance(thumb, index) < 0.028f) return 0; // pinch
+            bool indexOut = dIndex > 0.085f;
+            bool othersCurled = dMiddle < 0.06f && dRing < 0.06f && dLittle < 0.06f;
+            if (indexOut && othersCurled) return 3; // point
+            if (dIndex < 0.06f && othersCurled) return 1; // fist
+            if (dIndex > 0.085f && dMiddle > 0.085f &&
+                dRing > 0.08f && dLittle > 0.07f) return 2; // open
+            return -1;
+        }
+
+        private void CheckGestures()
+        {
+            if (!GestureEnabled || !IsOn) return;
+            if (Time.time < m_NextGestureCheck) return;
+            m_NextGestureCheck = Time.time + 0.08f;
+            EnsureHandSubsystem();
+            int found = -1;
+            Vector3 palmWorld = Vector3.zero;
+            if (m_Hands != null && m_Hands.running)
+            {
+                found = ClassifyGesture(m_Hands.leftHand, out palmWorld);
+                if (found < 0)
+                    found = ClassifyGesture(m_Hands.rightHand, out palmWorld);
+            }
+            if (found != m_GestureCandidate)
+            {
+                m_GestureCandidate = found;
+                m_GestureCandidateCount = 1;
+                if (found < 0) m_GestureActive = -1; // released
+                return;
+            }
+            m_GestureCandidateCount++;
+            // Hold ~2 checks, fire once per hold, 0.8 s cooldown.
+            if (found >= 0 && m_GestureCandidateCount >= 2 &&
+                m_GestureActive != found &&
+                Time.time >= m_GestureCooldownUntil)
+            {
+                m_GestureActive = found;
+                m_GestureCooldownUntil = Time.time + 0.8f;
+                LastGesture = GestureLabels[found];
+                SetPreset((TouchFxPreset)m_GesturePreset[found]);
+                Burst(palmWorld, 90, 0.9f);
+                StateChanged?.Invoke();
+            }
         }
         public float RateScale { get; private set; } = 1f;
         public float SizeScale { get; private set; } = 1f;
@@ -235,10 +344,11 @@ namespace TiltBrush
                     (m_ImgErrorCount > 0
                         ? $" · 프레임오류 {m_ImgErrorCount} {m_ImgLastError}" : "") +
                     (m_ImgNullCount > 0 ? $" · 빈프레임 {m_ImgNullCount}" : "");
-                string line3 = !UseMlDetect
+                string line3 = (!UseMlDetect
                     ? "인식: 움직임 차분"
                     : MlStatus + (MlEmptyFallback
-                        ? " · 마스크 비어 움직임 폴백 중" : "");
+                        ? " · 마스크 비어 움직임 폴백 중" : "")) +
+                    (GestureEnabled ? $" · 제스처 {LastGesture}" : "");
                 return line1 + "\n" + line2 + "\n" + line3;
             }
         }
@@ -1281,6 +1391,7 @@ namespace TiltBrush
             if (dt <= 0f) return;
 
             ProcessPerson();
+            CheckGestures();
             float audio = Mathf.Clamp01(AudioCaptureManager.CurrentLevel01);
             var def = Def(Preset);
 

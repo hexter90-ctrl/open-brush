@@ -18,7 +18,11 @@ namespace TiltBrush
         private readonly List<TextOptionButton> m_ModeButtons = new List<TextOptionButton>();
         private readonly List<TextOptionButton> m_TargetButtons = new List<TextOptionButton>();
         private readonly List<GameObject>[] m_Pages =
-            { new List<GameObject>(), new List<GameObject>(), new List<GameObject>() };
+            { new List<GameObject>(), new List<GameObject>(),
+              new List<GameObject>(), new List<GameObject>() };
+        private readonly List<TextOptionButton> m_GestureButtons =
+            new List<TextOptionButton>();
+        private TextOptionButton m_GestureOnButton;
         private TextOptionButton m_OnButton;
         private TextOptionButton m_PageLabel;
         private TextOptionButton m_StyleButton;
@@ -26,7 +30,8 @@ namespace TiltBrush
         private TextOptionButton m_StatusButton;
         private bool m_Built;
         private static readonly string[] PageNames =
-            { "1/3 켜기·모드·대상", "2/3 프리셋", "3/3 양·크기·세부" };
+            { "1/4 켜기·모드·대상", "2/4 프리셋", "3/4 양·크기·세부",
+              "4/4 손가락 제스처" };
 
         protected override void Awake()
         {
@@ -122,6 +127,25 @@ namespace TiltBrush
                 new Vector3(0f, -0.39f, z), wide);
             AddToPage(2, m_DetectButton);
 
+            // Page 4: hand gestures -> preset mapping (opt-in, OFF)
+            m_GestureOnButton = CreateButton(parent, "제스처 입력 OFF",
+                "핀치/주먹/손펴기/검지로 프리셋 전환",
+                SketchControlsScript.GlobalCommands.TouchFxGesture, -1,
+                new Vector3(0f, 0.58f, z), wide);
+            AddToPage(3, m_GestureOnButton);
+            AddToPage(3, CreateButton(parent, "제스처를 누르면 프리셋이 바뀌어요",
+                "제스처별 효과 매핑 선택", Cmd, -1,
+                new Vector3(0f, 0.38f, z), wide));
+            for (int i = 0; i < 4; i++)
+            {
+                var b = CreateButton(parent,
+                    TouchParticleManager.GestureLabels[i],
+                    "이 제스처의 프리셋 바꾸기",
+                    SketchControlsScript.GlobalCommands.TouchFxGestureMap, i,
+                    new Vector3(0f, 0.18f - i * 0.20f, z), wide);
+                m_GestureButtons.Add(b); AddToPage(3, b);
+            }
+
             // Page navigation (always visible)
             CreateButton(parent, "< 이전", "이전 페이지",
                 SketchControlsScript.GlobalCommands.TouchFxPage, -1,
@@ -209,7 +233,7 @@ namespace TiltBrush
             {
                 m_StatusButton.ButtonLabel = "상태 오류: " + e.Message;
             }
-            for (int p = 0; p < 3; p++)
+            for (int p = 0; p < 4; p++)
                 foreach (var go in m_Pages[p])
                     if (go != null) go.SetActive(p == m.PanelPage);
             m_PageLabel.ButtonLabel = PageNames[m.PanelPage];
@@ -228,6 +252,11 @@ namespace TiltBrush
             m_DetectButton.ButtonLabel = m.UseMlDetect
                 ? "인물인식: ML 세그멘테이션" : "인물인식: 움직임 차분";
             m_DetectButton.SetButtonSelected(m.UseMlDetect);
+            m_GestureOnButton.ButtonLabel = m.GestureEnabled
+                ? "제스처 입력 ON" : "제스처 입력 OFF";
+            m_GestureOnButton.SetButtonSelected(m.GestureEnabled);
+            for (int i = 0; i < m_GestureButtons.Count; i++)
+                m_GestureButtons[i].ButtonLabel = m.GestureMappingLabel(i);
         }
     }
 }
