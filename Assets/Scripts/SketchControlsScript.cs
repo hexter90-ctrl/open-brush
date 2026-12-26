@@ -236,6 +236,7 @@ namespace TiltBrush
             TouchFxPcaProbe = 18004,
             TouchFxPage = 18005, // iParam1 = -1/+1
             TouchFxPersonStyle = 18006,
+            TouchFxPersonDetect = 18007, // ML segmentation vs motion fallback
         }
 
         public enum ControlsType
@@ -5099,6 +5100,9 @@ namespace TiltBrush
                     break;
                 case GlobalCommands.TouchFxPersonStyle:
                     TouchParticleManager.Instance.TogglePersonStyle();
+                    break;
+                case GlobalCommands.TouchFxPersonDetect:
+                    TouchParticleManager.Instance.TogglePersonDetect();
                     break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();

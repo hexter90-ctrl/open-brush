@@ -22,6 +22,7 @@ namespace TiltBrush
         private TextOptionButton m_OnButton;
         private TextOptionButton m_PageLabel;
         private TextOptionButton m_StyleButton;
+        private TextOptionButton m_DetectButton;
         private TextOptionButton m_StatusButton;
         private bool m_Built;
         private static readonly string[] PageNames =
@@ -115,6 +116,11 @@ namespace TiltBrush
                 "패스스루 카메라 권한/프레임 확인",
                 SketchControlsScript.GlobalCommands.TouchFxPcaProbe, -1,
                 new Vector3(0f, -0.22f, z), wide));
+            m_DetectButton = CreateButton(parent, "인물인식: ML 세그멘테이션",
+                "ML 인물 인식 / 움직임 차분 폴백 전환",
+                SketchControlsScript.GlobalCommands.TouchFxPersonDetect, -1,
+                new Vector3(0f, -0.39f, z), wide);
+            AddToPage(2, m_DetectButton);
 
             // Page navigation (always visible)
             CreateButton(parent, "< 이전", "이전 페이지",
@@ -199,10 +205,18 @@ namespace TiltBrush
                 m_ModeButtons[i].SetButtonSelected((int)m.Mode == i);
             for (int i = 0; i < m_TargetButtons.Count; i++)
                 m_TargetButtons[i].SetButtonSelected((int)m.Target == i);
+            m_DetectButton.ButtonLabel = m.UseMlDetect
+                ? "인물인식: ML 세그멘테이션" : "인물인식: 움직임 차분";
+            m_DetectButton.SetButtonSelected(m.UseMlDetect);
             string pca = m.PcaFramesFlowing
                 ? $"PCA OK · 덩어리 {m.MotionBlobCount}"
                 : m.PcaStatus.Split('\n')[0];
-            m_StatusButton.ButtonLabel = m.HandState + " · " + pca;
+            // Person target: show ML diagnostics (inference ms, mask
+            // coverage, or the failure reason) instead of hand state,
+            // so a dead ML path is visible in one look.
+            m_StatusButton.ButtonLabel = m.Target != TouchFxTarget.Hands
+                ? pca + " · " + m.MlStatus
+                : m.HandState + " · " + pca;
         }
     }
 }

@@ -1,15 +1,18 @@
 // TouchDesigner-style particles (stage 2).
 // Opt-in, default OFF. Emitters follow the wearer's hands (XRHandSubsystem
 // palm joints, Meta aim InputDevice fallback) or tracked controllers,
-// and/or moving-person outlines ahead of the headset. No guide ring and no
-// centre placeholder: person particles emit only on motion-blob boundary
-// cells, on a world-anchored, smoothed plane so they do not chase the
-// headset or fill the centre of view. PCA opens the
-// passthrough camera via Camera2 (HEADSET_CAMERA permission) and runs
-// frame-difference motion detection on the Y plane. Moving regions emit
-// particles on a plane 1.5 m ahead -- a motion silhouette approximation,
-// NOT ML person segmentation: still people fade into the background model,
-// headset motion suppresses detection, distance is fixed.
+// and/or person outlines ahead of the headset. No guide ring and no
+// centre placeholder: person particles emit only on person-blob boundary
+// cells (or fill the blob in point-cloud avatar style), on a
+// world-anchored plane so they do not chase the headset or fill the
+// centre of view. PCA opens the passthrough camera via Camera2
+// (HEADSET_CAMERA permission). Person detection is ML segmentation
+// (MediaPipe selfie segmenter via TFLite, see PersonSegmenter.cs):
+// a still person stays segmented and several people share one mask.
+// Frame-difference motion detection remains as a toggleable fallback
+// (still people fade into its background model). Either way the
+// outline is projected onto a world-fixed plane at a fixed 1.8 m
+// distance -- there is no per-person depth.
 // Audio path is read-only: level comes from AudioCaptureManager.CurrentLevel01
 // (verified stage4-audio-fix2 path), nothing here touches capture.
 using System;
@@ -29,8 +32,9 @@ namespace TiltBrush
     public enum TouchFxTarget { Hands = 0, Person = 1, All = 2 }
     // A: particles spread outward from the silhouette outline.
     // B: point-cloud avatar filling the whole body (Kinect/TD style).
-    // B is a PCA motion-mask approximation, NOT depth-camera capture:
-    // no true depth, still people fade, detail is mask resolution.
+    // B fills the ML person mask, NOT depth-camera capture: no true
+    // depth (flat sheet on the world-fixed plane), detail is mask
+    // resolution.
     public enum TouchFxPersonStyle { Outline = 0, Avatar = 1 }
     public enum TouchFxPreset { Firefly = 0, Flame = 1, Smoke = 2, Confetti = 3, Starlight = 4, Droplet = 5, Spark = 6, Mist = 7, Aurora = 8, Vortex = 9, Snow = 10, IceCrystal = 11, Frost = 12, IceSpark = 13, Leaves = 14, Petal = 15, Comet = 16, Streamers = 17 }
 
@@ -74,7 +78,7 @@ namespace TiltBrush
             PersonStyle = PersonStyle == TouchFxPersonStyle.Outline
                 ? TouchFxPersonStyle.Avatar : TouchFxPersonStyle.Outline;
             Status = PersonStyle == TouchFxPersonStyle.Avatar
-                ? "점구름 아바타: 몸 전체를 점으로 채워요 (움직임 마스크 근사)"
+                ? "점구름 아바타: 몸 전체를 점으로 채워요 (ML 마스크, 깊이 없음)"
                 : "윤곽선: 실루엣 가장자리에서 바깥으로 퍼져요";
             StateChanged?.Invoke();
         }
@@ -133,6 +137,22 @@ namespace TiltBrush
         private int m_FrameCount;
         private long m_LastFrameTicks;
         private volatile string m_PendingPcaStatus;
+
+        // ML segmentation: latest YUV frame copied by the camera
+        // thread, inference on a worker thread, mask read on main.
+        private readonly PersonSegmenter m_Segmenter = new PersonSegmenter();
+        private readonly float[] m_MaskCopy =
+            new float[PersonSegmenter.InputSize * PersonSegmenter.InputSize];
+        private readonly object m_FrameLock = new object();
+        private byte[] m_FrameY, m_FrameU, m_FrameV;
+        private byte[] m_CamYReuse, m_CamUReuse, m_CamVReuse; // camera thread
+        private int m_FrameYStride, m_FrameUStride, m_FrameUPixel;
+        private int m_FrameVStride, m_FrameVPixel;
+        private int m_FrameWidth, m_FrameHeight;
+        private int m_FrameSeq;
+        private Thread m_SegThread;
+        private volatile bool m_SegThreadRun;
+        private float m_PersonCamStartTime = -1f;
         public int MotionCellCount => m_MotionCells.Count;
         public int MotionBlobCount => m_MotionBlobs.Count;
         public int FrameCount => m_FrameCount;
@@ -149,9 +169,33 @@ namespace TiltBrush
                        (sub ? "" : " 서브시스템 꺼짐");
             }
         }
+        // Person detection: ML segmentation primary, motion fallback.
+        public bool UseMlDetect { get; private set; } = true;
+        public string MlStatus => m_Segmenter != null
+            ? m_Segmenter.Status : "ML: 미초기화";
+        public bool MlReady => m_Segmenter != null && m_Segmenter.Ready;
+        public void TogglePersonDetect()
+        {
+            UseMlDetect = !UseMlDetect;
+            if (UseMlDetect)
+            {
+                Status = "인물인식: ML 세그멘테이션\n가만히 있어도, 여러 명이어도 인식해요.";
+                if (Target != TouchFxTarget.Hands && IsOn) StartSegWorker();
+            }
+            else
+            {
+                Status = "인물인식: 움직임 차분 (폴백)\n가만히 있으면 배경에 흡수돼요.";
+                StopSegWorker();
+            }
+            m_BackgroundInit = false;
+            StateChanged?.Invoke();
+        }
         public string PersonState =>
             !PcaFramesFlowing ? "인물: 카메라 프레임 없음 (패스스루/권한 확인)" :
-            MotionBlobCount > 0 ? $"인물: 움직임 덩어리 {MotionBlobCount}개 윤곽에 파티클" :
+            MotionBlobCount > 0
+                ? $"인물: {(UseMlDetect && MlReady ? "ML 마스크" : "움직임")} 덩어리 {MotionBlobCount}개" :
+            UseMlDetect && !MlReady ? "인물: " + MlStatus :
+            UseMlDetect ? "인물: ML 마스크 비어 있음 — 사람이 화면에 크게 보이게 해 보세요" :
             "인물: 움직임 없음 — 가만히 있으면 배경에 흡수돼요, 움직여 보세요";
         public bool PcaFramesFlowing =>
             m_LastFrameTicks != 0 &&
@@ -458,6 +502,7 @@ namespace TiltBrush
             if (!on)
             {
                 if (m_Ps != null) m_Ps.Clear();
+                StopSegWorker();
                 StopPcaCamera();
                 m_PersonAnchorValid = false; m_LastMotionTime = -10f;
             }
@@ -476,11 +521,16 @@ namespace TiltBrush
                 // Stage 1 trap: Person selected but particles still OFF
                 // looked like "nothing happens". Auto-on fixes that.
                 if (!IsOn) SetOn(true);
-                Status = "인물앞 켜짐. 링은 없어요.\n앞사람이 움직이면 그 윤곽 가장자리에만 파티클이 붙어요.";
+                Status = UseMlDetect
+                    ? "인물앞 켜짐 (ML 인식). 링은 없어요.\n앞사람 윤곽에 파티클이 붙어요. 가만히 있어도 돼요."
+                    : "인물앞 켜짐 (움직임 인식). 링은 없어요.\n앞사람이 움직이면 그 윤곽 가장자리에만 파티클이 붙어요.";
+                m_PersonCamStartTime = Time.time;
+                if (UseMlDetect) StartSegWorker();
                 ProbePca(requestPermission: true);
             }
             else
             {
+                StopSegWorker();
                 StopPcaCamera();
                 m_PersonAnchorValid = false; m_LastMotionTime = -10f;
             }
@@ -495,6 +545,81 @@ namespace TiltBrush
         }
         public void SetRateScale(float v) { RateScale = Mathf.Clamp(v, 0.1f, 10f); }
         public void SetSizeScale(float v) { SizeScale = Mathf.Clamp(v, 0.3f, 10f); }
+
+        // ML worker: init on the main thread (Java objects), inference
+        // on a background thread so drawing never waits on the model.
+        private void StartSegWorker()
+        {
+            if (m_SegThread != null && m_SegThread.IsAlive) return;
+            if (!m_Segmenter.Init())
+            {
+                // Status carries the reason; motion fallback takes over
+                // in ProcessPerson and the panel shows why.
+                StateChanged?.Invoke();
+                return;
+            }
+            m_SegThreadRun = true;
+            m_SegThread = new Thread(SegWorkerLoop)
+            {
+                IsBackground = true,
+                Name = "XrBrushPersonSeg",
+            };
+            m_SegThread.Start();
+        }
+
+        private void StopSegWorker()
+        {
+            m_SegThreadRun = false;
+            // Wait for the current inference to finish (normally tens
+            // of ms) so a restart never runs two threads on the same
+            // interpreter buffers. If it somehow hangs, keep the
+            // reference: StartSegWorker then refuses to spawn another.
+            if (m_SegThread == null || m_SegThread.Join(1000))
+                m_SegThread = null;
+        }
+
+        private void SegWorkerLoop()
+        {
+            int doneSeq = 0;
+            byte[] y = null, u = null, v = null;
+            while (m_SegThreadRun)
+            {
+                int seq, yStride, uStride, uPixel, vStride, vPixel, w, h;
+                lock (m_FrameLock)
+                {
+                    seq = m_FrameSeq;
+                    if (seq == doneSeq || m_FrameY == null)
+                    {
+                        y = null;
+                    }
+                    else
+                    {
+                        // Copy under the lock; the camera thread keeps
+                        // writing its own buffers meanwhile.
+                        y = (byte[])m_FrameY.Clone();
+                        u = (byte[])m_FrameU.Clone();
+                        v = (byte[])m_FrameV.Clone();
+                    }
+                    yStride = m_FrameYStride;
+                    uStride = m_FrameUStride; uPixel = m_FrameUPixel;
+                    vStride = m_FrameVStride; vPixel = m_FrameVPixel;
+                    w = m_FrameWidth; h = m_FrameHeight;
+                }
+                if (y == null)
+                {
+                    Thread.Sleep(8);
+                    continue;
+                }
+                doneSeq = seq;
+                if (!m_Segmenter.Run(y, yStride, u, uStride, uPixel,
+                        v, vStride, vPixel, w, h))
+                {
+                    // Inference broke: stop rather than spin; the panel
+                    // status shows the failure and motion takes over.
+                    break;
+                }
+            }
+        }
 
         // PCA: HEADSET_CAMERA permission, then Camera2 frame capture.
         // Passthrough must be enabled on the headset for frames to flow
@@ -695,37 +820,62 @@ namespace TiltBrush
             }
         }
 
-        // Camera thread: copy Y plane into the motion grid. The plane
-        // buffer is direct, so read it via its native address (passing a
-        // managed byte[] to Java would copy in and never come back).
+        // Camera thread: copy Y plane into the motion grid and, when ML
+        // detection is on, the full YUV frame for the segmenter. Plane
+        // buffers are direct, so read them via native addresses
+        // (passing a managed byte[] to Java would copy in and never
+        // come back).
         private void ReadYPlane(AndroidJavaObject image)
         {
             int width = image.Call<int>("getWidth");
             int height = image.Call<int>("getHeight");
+            if (width <= 0 || height <= 0) return;
             using (var planes = image.Call<AndroidJavaObject>("getPlanes"))
             using (var arrayClass = new AndroidJavaClass("java.lang.reflect.Array"))
-            using (var plane = arrayClass.CallStatic<AndroidJavaObject>("get", planes, 0))
-            using (var buffer = plane.Call<AndroidJavaObject>("getBuffer"))
             {
-                int rowStride = plane.Call<int>("getRowStride");
-                int pixelStride = plane.Call<int>("getPixelStride");
-                IntPtr addr;
-                unsafe
-                {
-                    addr = (IntPtr)AndroidJNI.GetDirectBufferAddress(buffer.GetRawObject());
-                }
-                if (addr == IntPtr.Zero || width <= 0 || height <= 0) return;
-                var row = new byte[width * Math.Max(1, pixelStride)];
+                // Buffers are reused frame to frame (double-buffered
+                // against the segmenter worker) to avoid GC churn.
+                CopyPlane(arrayClass, planes, 0, height, m_CamYReuse,
+                    out byte[] yPlane, out int yStride, out int yPixel);
+                m_CamYReuse = yPlane;
+                if (yPlane == null) return;
+                var row = new byte[width * Math.Max(1, yPixel)];
                 lock (m_GridLock)
                 {
                     for (int gy = 0; gy < GridH; gy++)
                     {
                         int srcY = gy * height / GridH;
-                        Marshal.Copy(addr + srcY * rowStride, row, 0, row.Length);
+                        Array.Copy(yPlane, srcY * yStride, row, 0,
+                            Math.Min(row.Length, yPlane.Length - srcY * yStride));
                         for (int gx = 0; gx < GridW; gx++)
                         {
                             int srcX = gx * width / GridW;
-                            m_Grid[gy * GridW + gx] = row[srcX * pixelStride];
+                            m_Grid[gy * GridW + gx] = row[srcX * yPixel];
+                        }
+                    }
+                }
+                if (UseMlDetect && Target != TouchFxTarget.Hands)
+                {
+                    int chromaH = (height + 1) / 2;
+                    CopyPlane(arrayClass, planes, 1, chromaH, m_CamUReuse,
+                        out byte[] uPlane, out int uStride, out int uPixel);
+                    CopyPlane(arrayClass, planes, 2, chromaH, m_CamVReuse,
+                        out byte[] vPlane, out int vStride, out int vPixel);
+                    m_CamUReuse = uPlane; m_CamVReuse = vPlane;
+                    if (uPlane != null && vPlane != null)
+                    {
+                        lock (m_FrameLock)
+                        {
+                            // Publish filled buffers, take the previous
+                            // published ones back as next frame's reuse.
+                            m_CamYReuse = m_FrameY; m_FrameY = yPlane;
+                            m_FrameYStride = yStride;
+                            m_CamUReuse = m_FrameU; m_FrameU = uPlane;
+                            m_FrameUStride = uStride; m_FrameUPixel = uPixel;
+                            m_CamVReuse = m_FrameV; m_FrameV = vPlane;
+                            m_FrameVStride = vStride; m_FrameVPixel = vPixel;
+                            m_FrameWidth = width; m_FrameHeight = height;
+                            m_FrameSeq++;
                         }
                     }
                 }
@@ -733,24 +883,102 @@ namespace TiltBrush
             Interlocked.Increment(ref m_FrameCount);
             m_LastFrameTicks = DateTime.UtcNow.Ticks;
         }
+
+        // Copy one image plane (stride * rows bytes) out of its direct
+        // buffer, reusing the given array when the size matches. rows
+        // is height for Y, ceil(height/2) for chroma.
+        private static void CopyPlane(AndroidJavaClass arrayClass,
+            AndroidJavaObject planes, int index, int rows, byte[] reuse,
+            out byte[] data, out int rowStride, out int pixelStride)
+        {
+            data = null; rowStride = 0; pixelStride = 1;
+            using (var plane = arrayClass.CallStatic<AndroidJavaObject>(
+                       "get", planes, index))
+            using (var buffer = plane.Call<AndroidJavaObject>("getBuffer"))
+            {
+                rowStride = plane.Call<int>("getRowStride");
+                pixelStride = Math.Max(1, plane.Call<int>("getPixelStride"));
+                IntPtr addr;
+                unsafe
+                {
+                    addr = (IntPtr)AndroidJNI.GetDirectBufferAddress(
+                        buffer.GetRawObject());
+                }
+                if (addr == IntPtr.Zero || rowStride <= 0) return;
+                int capacity = buffer.Call<int>("capacity");
+                int bytes = Math.Min(capacity, rowStride * rows);
+                if (bytes <= 0) return;
+                data = reuse != null && reuse.Length == rowStride * rows
+                    ? reuse : new byte[rowStride * rows];
+                Marshal.Copy(addr, data, 0, bytes);
+            }
+        }
 #endif
 
-        // Main thread, ~15 Hz: background model + motion cells.
-        private void ProcessMotion()
+        // Main thread, ~15 Hz: person mask -> blobs. ML segmentation
+        // is primary; motion differencing is the fallback when ML is
+        // toggled off, failed to init, or produced no mask at all
+        // within a few seconds of frames flowing.
+        private void ProcessPerson()
         {
             if (!PcaFramesFlowing) { m_MotionCells.Clear(); m_MotionBlobs.Clear(); m_BlobCells.Clear(); return; }
             if (Time.time - m_LastMotionProcess < 0.066f) return;
             m_LastMotionProcess = Time.time;
+            if (UseMlDetect && m_Segmenter.MaskFresh &&
+                m_Segmenter.CopyMask(m_MaskCopy))
+            {
+                ProcessMlMask();
+                return;
+            }
+            bool mlExpected = UseMlDetect && m_Segmenter.Ready &&
+                m_PersonCamStartTime > 0f &&
+                Time.time - m_PersonCamStartTime < 3f;
+            if (mlExpected)
+            {
+                // Give the first inference a moment instead of flashing
+                // motion blobs that then vanish.
+                m_MotionCells.Clear();
+                m_MotionBlobs.Clear(); m_BlobCells.Clear();
+                return;
+            }
+            ProcessMotionMask();
+        }
+
+        // ML mask (256x256, row 0 = top, same orientation as the PCA
+        // frame) downsampled onto the outline grid, then blobbed.
+        // Several people share the mask; separated people form
+        // separate blobs, overlapping people merge into one.
+        private void ProcessMlMask()
+        {
+            var mask = new bool[GridW * GridH];
+            const int S = PersonSegmenter.InputSize;
+            for (int gy = 0; gy < GridH; gy++)
+            {
+                int my = gy * S / GridH;
+                for (int gx = 0; gx < GridW; gx++)
+                {
+                    int mx = gx * S / GridW;
+                    mask[gy * GridW + gx] = m_MaskCopy[my * S + mx] > 0.5f;
+                }
+            }
+            // A person blob on this grid is at least a few dozen cells;
+            // smaller specks are mask noise.
+            ExtractBlobs(mask, minCells: 24);
+        }
+
+        // Fallback: background model + frame-difference motion cells.
+        private void ProcessMotionMask()
+        {
             byte[] snapshot;
             lock (m_GridLock) snapshot = (byte[])m_Grid.Clone();
             if (!m_BackgroundInit)
             {
                 for (int i = 0; i < snapshot.Length; i++) m_Background[i] = snapshot[i];
                 m_BackgroundInit = true;
+                m_MotionCells.Clear();
+                m_MotionBlobs.Clear(); m_BlobCells.Clear();
                 return;
             }
-            m_MotionCells.Clear();
-            m_MotionBlobs.Clear(); m_BlobCells.Clear();
             int motion = 0;
             for (int i = 0; i < snapshot.Length; i++)
             {
@@ -767,14 +995,23 @@ namespace TiltBrush
                 float alpha = cameraMoving ? 0.2f : (diff > 18f ? 0.002f : 0.03f);
                 m_Background[i] += (snapshot[i] - m_Background[i]) * alpha;
             }
-            // Connected components (4-neighbour BFS) = one blob per
-            // separated moving person/object, up to a sane cap.
-            var visited = new bool[snapshot.Length];
+            ExtractBlobs(mask, minCells: 3);
+        }
+
+        // Connected components (4-neighbour BFS) over the person mask:
+        // one blob per separated person, largest first, capped at 8.
+        // Boundary cells drive the outline style; all cells drive the
+        // point-cloud avatar style.
+        private void ExtractBlobs(bool[] mask, int minCells)
+        {
+            m_MotionCells.Clear();
+            var blobs = new List<(List<Vector2> boundary, List<Vector2> all)>();
+            var visited = new bool[mask.Length];
             var queue = new Queue<int>();
-            for (int start = 0; start < snapshot.Length; start++)
+            for (int start = 0; start < mask.Length; start++)
             {
                 if (!mask[start] || visited[start]) continue;
-                var blob = new List<Vector2>();
+                var boundaryCells = new List<Vector2>();
                 var allCells = new List<Vector2>();
                 queue.Clear();
                 queue.Enqueue(start);
@@ -786,25 +1023,29 @@ namespace TiltBrush
                     var cell = new Vector2(
                         gx / (float)(GridW - 1) * 2f - 1f,
                         gy / (float)(GridH - 1) * 2f - 1f);
-                    m_MotionCells.Add(cell);
                     allCells.Add(cell);
-                    // Boundary only: a cell touching non-motion is on the
-                    // outline. Interior cells never emit, so particles hug
-                    // the silhouette edge instead of filling the person.
+                    // Boundary only: a cell touching non-person is on
+                    // the outline. Interior cells never emit in outline
+                    // style, so particles hug the silhouette edge.
                     bool boundary =
                         gx == 0 || !mask[i - 1] || gx == GridW - 1 || !mask[i + 1] ||
                         gy == 0 || !mask[i - GridW] || gy == GridH - 1 || !mask[i + GridW];
-                    if (boundary) blob.Add(cell);
+                    if (boundary) boundaryCells.Add(cell);
                     if (gx > 0 && mask[i - 1] && !visited[i - 1]) { visited[i - 1] = true; queue.Enqueue(i - 1); }
                     if (gx < GridW - 1 && mask[i + 1] && !visited[i + 1]) { visited[i + 1] = true; queue.Enqueue(i + 1); }
                     if (gy > 0 && mask[i - GridW] && !visited[i - GridW]) { visited[i - GridW] = true; queue.Enqueue(i - GridW); }
                     if (gy < GridH - 1 && mask[i + GridW] && !visited[i + GridW]) { visited[i + GridW] = true; queue.Enqueue(i + GridW); }
                 }
-                if (blob.Count >= 3 && m_MotionBlobs.Count < 8)
-                {
-                    m_MotionBlobs.Add(blob);
-                    m_BlobCells.Add(allCells);
-                }
+                if (allCells.Count >= minCells && boundaryCells.Count >= 3)
+                    blobs.Add((boundaryCells, allCells));
+            }
+            blobs.Sort((a, b) => b.all.Count.CompareTo(a.all.Count));
+            m_MotionBlobs.Clear(); m_BlobCells.Clear();
+            for (int i = 0; i < blobs.Count && i < 8; i++)
+            {
+                m_MotionBlobs.Add(blobs[i].boundary);
+                m_BlobCells.Add(blobs[i].all);
+                m_MotionCells.AddRange(blobs[i].all);
             }
         }
 
@@ -914,7 +1155,7 @@ namespace TiltBrush
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
             if (dt <= 0f) return;
 
-            ProcessMotion();
+            ProcessPerson();
             float audio = Mathf.Clamp01(AudioCaptureManager.CurrentLevel01);
             var def = Def(Preset);
 
@@ -953,7 +1194,7 @@ namespace TiltBrush
                 Camera cam = App.VrSdk != null ? App.VrSdk.GetVrCamera() : Camera.main;
                 if (cam != null)
                 {
-                    bool motionActive = PcaFramesFlowing && m_MotionBlobs.Count > 0;
+                    bool motionActive = PcaFramesFlowing && m_MotionBlobs.Count > 0; // person blobs (ML or motion)
                     if (motionActive)
                     {
                         if (!m_PersonAnchorValid)
