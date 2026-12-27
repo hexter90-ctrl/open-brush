@@ -191,7 +191,7 @@ namespace TiltBrush
             // "no stop button" in the headset (figmin1 feedback).
             m_FigminRecordButton = CreateButton(parent,
                 "● 녹화 시작",
-                "객체 선택 후 누르고 조이스틱을 밀며 이동·회전 (원격이동 자동 ON)",
+                "선택 있으면 선택 객체, 없으면 활성 레이어를 녹화 (레이어별 저장, 원격이동 자동 ON)",
                 SketchControlsScript.GlobalCommands.FigminRecordStart, -1,
                 new Vector3(-0.46f, 0.48f, z), half);
             m_FigminRecordButton.m_ColorSelected =
@@ -199,15 +199,15 @@ namespace TiltBrush
             AddToPage(5, m_FigminRecordButton);
             m_FigminStopButton = CreateButton(parent,
                 "■ 녹화 정지",
-                "녹화를 마치고 바로 루프 재생 (선택이 풀려도 정지 가능)",
+                "녹화를 마치고 모든 레이어 동시 재생 (선택이 풀려도 정지 가능)",
                 SketchControlsScript.GlobalCommands.FigminRecordStop, -1,
                 new Vector3(0.46f, 0.48f, z), half);
             m_FigminStopButton.m_ColorSelected =
                 new Color(0.85f, 0.15f, 0.15f, 0.95f);
             AddToPage(5, m_FigminStopButton);
             m_FigminPlayButton = CreateButton(parent,
-                "▶ 재생",
-                "녹화한 움직임 루프 재생/정지 (정지하면 시작 위치로 복귀)",
+                "▶ 전체 재생",
+                "모든 레이어 녹화 동시 재생/정지 (정지하면 시작 위치로 복귀)",
                 SketchControlsScript.GlobalCommands.FigminPlayToggle, -1,
                 new Vector3(-0.46f, 0.32f, z), half);
             AddToPage(5, m_FigminPlayButton);
@@ -241,8 +241,8 @@ namespace TiltBrush
                 figStatusText.color = Color.white;
             }
             AddToPage(5, m_FigminStatusButton);
-            AddToPage(5, CreateButton(parent, "녹화 삭제",
-                "녹화한 움직임 지우기",
+            AddToPage(5, CreateButton(parent, "녹화 전체 삭제",
+                "레이어별 녹화와 선택 객체 녹화 모두 지우기",
                 SketchControlsScript.GlobalCommands.FigminClearRecording, -1,
                 new Vector3(0f, -0.38f, z), wide));
 
@@ -373,7 +373,7 @@ namespace TiltBrush
                 ? "■ 녹화 정지 ← 누르기" : "■ 녹화 정지";
             m_FigminStopButton.SetButtonSelected(fig.IsRecording);
             m_FigminPlayButton.ButtonLabel = fig.IsPlaying
-                ? "■ 재생 정지" : "▶ 재생";
+                ? "■ 재생 정지" : "▶ 전체 재생";
             m_FigminPlayButton.SetButtonSelected(fig.IsPlaying);
             m_FigminModeButton.ButtonLabel =
                 fig.PlayMode == FigminPlayMode.Loop ? "반복 재생" : "왕복 재생";

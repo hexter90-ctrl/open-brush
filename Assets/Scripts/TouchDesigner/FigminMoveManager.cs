@@ -1,42 +1,35 @@
 // Figmin XR-style remote object move + motion editor (opt-in,
 // default OFF).
 //
-// The move unit is the current selection as a whole: strokes the
-// user grouped (SketchGroupTag) are selected together, and every
-// selected stroke/widget lives on the SelectionCanvas, so moving
+// Move unit: the current selection as a whole (grouped strokes
+// selected together live on the SelectionCanvas, so moving
 // SelectionManager.SelectionTransform moves the grouped object as
-// one rigid unit no matter how far away it is. Deselecting bakes
-// the transform into the strokes (existing SelectionManager path),
-// so the move persists in the sketch.
+// one rigid unit; deselecting bakes it into the strokes).
 //
-// While ON and a selection exists, movement happens ONLY while
-// the thumbstick is pushed (figmin2: always-on controller carry
-// dragged the selection apart while selecting several objects):
-//   - thumbstick up/down: push/pull along the controller's pointing
-//     direction (forward/back), speed scaled by distance so far
-//     objects travel faster; thumbstick left/right strafes.
-//   - while the stick is held, controller translation + rotation
-//     also carry the object 1:1 (rotation about the object
-//     centre), even at a distance (remote carry).
-// Stick neutral or selection tool active = stock selection
-// behaviour, zero movement.
+// Movement happens ONLY while the thumbstick is pushed, and never
+// while the selection tool is active (figmin1 applied controller
+// carry every frame, so selecting several objects dragged the
+// growing selection apart). Stick neutral = stock behaviour.
+// While the stick is held: stick push/pull/strafe plus controller
+// translation/rotation carry, even at a distance.
 //
-// Motion editor (Figmin style): select the grouped object, press
-// record, move it with stick + controller while position/rotation
-// are sampled at 30 Hz, press stop and the recording plays back as
-// a loop. Playback speed is adjustable; loop mode is repeat or
-// ping-pong (왕복). Stopping playback returns the object to the
-// pose where playback started (non-destructive preview); the
-// recording itself lives in memory for this session only and is
-// NOT saved into the sketch file in this version.
-//
-// Undo: a movement burst records MoveWidgetCommands on the
-// SelectionWidget (same command the grab path uses), merged into
-// one undo step, finalized after a short idle.
+// Motion editor, per layer (figmin2): recordings are stored per
+// layer, so layer 1 and layer 2 (etc.) each have their own path
+// and ALL layers play back simultaneously, each looping its own
+// duration (repeat or ping-pong, shared speed). Record target:
+//   - a selection exists  -> the grouped object (selection slot)
+//   - no selection        -> the active layer (that layer's slot);
+//     while recording, stick-held movement moves the layer canvas
+//     pose itself, sampled at 30 Hz.
+// Stopping auto-plays everything. Playback is a non-destructive
+// preview: stopping restores each layer/object to its pose at
+// playback start. Recordings live in memory for this session only
+// and are NOT saved into the sketch file in this version. Layer
+// pose changes during recording are not in the undo stack.
 //
 // Audio and particle paths are untouched. While active with a
-// selection, brush-size scroll input is suppressed in
-// SketchControlsScript so the stick does not resize the brush.
+// selection (or recording a layer), brush-size scroll input is
+// suppressed in SketchControlsScript so the stick drives motion.
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -71,34 +64,35 @@ namespace TiltBrush
         public FigminPlayMode PlayMode { get; private set; } = FigminPlayMode.Loop;
         public bool IsRecording { get; private set; }
         public bool IsPlaying { get; private set; }
-        public bool HasRecording => m_Samples.Count >= 2;
-        public float RecordingDuration =>
-            m_Samples.Count > 0 ? m_Samples[m_Samples.Count - 1].Time : 0f;
+        public bool HasRecording =>
+            m_Samples.Count >= 2 || AnyLayerRecording();
         public string Status { get; private set; } =
-            "객체 원격이동 OFF (선택한 묶음 객체를 조이스틱+컨트롤러로 이동)";
+            "객체 원격이동 OFF (선택 객체 이동 / 선택 없으면 활성 레이어 녹화)";
 
-        // Live one-line state for the panel, updated every refresh
+        // Live one-line state for the panel, refreshed every 0.5 s
         // so recording/playback progress is visible at a glance.
         public string LiveStatus
         {
             get
             {
                 if (IsRecording)
-                    return $"● 녹화 중 {Time.time - m_RecordStartTime:0.0}초 · " +
-                        $"{m_Samples.Count}샘플 — ■ 녹화 정지 버튼을 누르세요";
+                    return $"● 녹화 중 [{RecordTargetLabel}] " +
+                        $"{Time.time - m_RecordStartTime:0.0}초 · " +
+                        $"{CurrentSamples.Count}샘플 — ■ 녹화 정지 버튼을 누르세요";
                 if (IsPlaying)
-                    return $"▶ 루프 재생 중 {RecordingDuration:0.0}초 · " +
+                    return $"▶ 전체 재생 중 [{PlayingSummary()}] · " +
                         (PlayMode == FigminPlayMode.Loop ? "반복" : "왕복") +
                         $" · {PlaySpeed:0.00}배속 — ■ 재생 정지로 멈춤";
                 return Status;
             }
         }
 
-        // True while the stick should drive the selection instead of
+        // True while the stick should drive motion instead of
         // brush size. Checked by SketchControlsScript.
         public bool BlocksToolScale =>
-            IsOn && SelectionManager.m_Instance != null &&
-            SelectionManager.m_Instance.HasSelection;
+            IsOn && ((SelectionManager.m_Instance != null &&
+                      SelectionManager.m_Instance.HasSelection) ||
+                     (IsRecording && m_RecordTarget == RecordTarget.Layer));
 
         private const float kStickDeadzone = 0.15f;
         private const float kBaseSpeed = 1.2f; // m/s at ~1.5 m distance
@@ -115,17 +109,102 @@ namespace TiltBrush
             public float Scale;
         }
 
+        private enum RecordTarget { None, Selection, Layer }
+
+        private class LayerRecording
+        {
+            public readonly List<Sample> Samples = new List<Sample>();
+            public TrTransform PlayStartPose;
+            public float PlayTime;
+            public bool Playing;
+            public float Duration =>
+                Samples.Count > 0 ? Samples[Samples.Count - 1].Time : 0f;
+        }
+
+        // Selection-object slot.
         private readonly List<Sample> m_Samples = new List<Sample>();
+        private TrTransform m_PlayStartPose;
+        private float m_PlayTime;
+        private bool m_SelectionPlaying;
+
+        // Per-layer slots, keyed by canvas (survives renames).
+        private readonly Dictionary<CanvasScript, LayerRecording>
+            m_LayerRecordings = new Dictionary<CanvasScript, LayerRecording>();
+
+        private RecordTarget m_RecordTarget = RecordTarget.None;
+        private CanvasScript m_RecordCanvas;
         private float m_RecordStartTime;
         private float m_NextSampleTime;
-        private float m_PlayTime;
-        private TrTransform m_PlayStartPose;
 
         private bool m_HasPrevControllerPose;
         private Vector3 m_PrevControllerPos;
         private Quaternion m_PrevControllerRot;
         private bool m_SessionActive;
         private float m_LastActivityTime;
+
+        private List<Sample> CurrentSamples =>
+            m_RecordTarget == RecordTarget.Layer && m_RecordCanvas != null
+                ? GetLayerRecording(m_RecordCanvas).Samples
+                : m_Samples;
+
+        private string RecordTargetLabel =>
+            m_RecordTarget == RecordTarget.Layer && m_RecordCanvas != null
+                ? LayerLabel(m_RecordCanvas)
+                : "선택 객체";
+
+        private static string LayerLabel(CanvasScript canvas)
+        {
+            // Internal numbering is 0=Main,1,2..; display 1-based
+            // so Main is 레이어1, the next 레이어2, matching how
+            // the user counts layers.
+            int n = App.Scene != null
+                ? App.Scene.GetIndexOfCanvas(canvas) + 1 : 1;
+            return $"레이어{n}";
+        }
+
+        private LayerRecording GetLayerRecording(CanvasScript canvas)
+        {
+            if (!m_LayerRecordings.TryGetValue(canvas, out var rec))
+            {
+                rec = new LayerRecording();
+                m_LayerRecordings[canvas] = rec;
+            }
+            return rec;
+        }
+
+        private bool AnyLayerRecording()
+        {
+            foreach (var kv in m_LayerRecordings)
+                if (kv.Key != null && kv.Value.Samples.Count >= 2)
+                    return true;
+            return false;
+        }
+
+        // e.g. "레이어1 3.2초 · 레이어2 2.0초 · 선택 객체 1.5초"
+        public string RecordingSummary()
+        {
+            var parts = new List<string>();
+            var layers = new List<KeyValuePair<CanvasScript, LayerRecording>>(
+                m_LayerRecordings);
+            layers.Sort((a, b) => App.Scene.GetIndexOfCanvas(a.Key)
+                .CompareTo(App.Scene.GetIndexOfCanvas(b.Key)));
+            foreach (var kv in layers)
+                if (kv.Key != null && kv.Value.Samples.Count >= 2)
+                    parts.Add($"{LayerLabel(kv.Key)} {kv.Value.Duration:0.0}초");
+            if (m_Samples.Count >= 2)
+                parts.Add($"선택 객체 {m_Samples[m_Samples.Count - 1].Time:0.0}초");
+            return parts.Count > 0 ? string.Join(" · ", parts) : "녹화 없음";
+        }
+
+        private string PlayingSummary()
+        {
+            var parts = new List<string>();
+            foreach (var kv in m_LayerRecordings)
+                if (kv.Key != null && kv.Value.Playing)
+                    parts.Add(LayerLabel(kv.Key));
+            if (m_SelectionPlaying) parts.Add("선택 객체");
+            return parts.Count > 0 ? string.Join("+", parts) : "-";
+        }
 
         public void Toggle()
         {
@@ -138,7 +217,7 @@ namespace TiltBrush
             }
             m_HasPrevControllerPose = false;
             Status = IsOn
-                ? "객체 원격이동 ON: 조이스틱을 밀고 있을 때만 이동 (앞뒤=전진/후진, 미는 동안 컨트롤러 이동·회전 추종)"
+                ? "원격이동 ON: 조이스틱을 밀고 있을 때만 이동 · 녹화는 레이어별 (선택 없으면 활성 레이어)"
                 : "객체 원격이동 OFF";
             StateChanged?.Invoke();
         }
@@ -164,13 +243,10 @@ namespace TiltBrush
             StateChanged?.Invoke();
         }
 
-        // Explicit start/stop (separate panel buttons). The old
-        // single toggle relabelled itself to "stop", which read as
-        // "no stop button" on the headset, and its guard also
-        // blocked stopping when the selection was lost. Start
-        // auto-enables remote move so the only prerequisite is a
-        // selection; stop always works. Stopping auto-starts loop
-        // playback, like Figmin's motion editor.
+        // Explicit start/stop (separate, always-visible panel
+        // buttons; the figmin1 single toggle read as "no stop
+        // button"). Start auto-enables remote move. Target is the
+        // selection when one exists, otherwise the active layer.
         public void StartRecording()
         {
             if (IsRecording)
@@ -180,9 +256,11 @@ namespace TiltBrush
                 return;
             }
             var sel = SelectionManager.m_Instance;
-            if (sel == null || !sel.HasSelection)
+            bool hasSelection = sel != null && sel.HasSelection;
+            CanvasScript canvas = App.ActiveCanvas;
+            if (!hasSelection && canvas == null)
             {
-                Status = "녹화하려면 먼저 묶음 객체를 선택하세요 (선택 후 ● 녹화 시작)";
+                Status = "녹화할 레이어를 찾을 수 없어요";
                 StateChanged?.Invoke();
                 return;
             }
@@ -192,12 +270,17 @@ namespace TiltBrush
                 m_HasPrevControllerPose = false;
             }
             StopPlaybackInternal(restorePose: true);
-            m_Samples.Clear();
+            m_RecordTarget = hasSelection
+                ? RecordTarget.Selection : RecordTarget.Layer;
+            m_RecordCanvas = hasSelection ? null : canvas;
+            CurrentSamples.Clear();
             m_RecordStartTime = Time.time;
             m_NextSampleTime = 0f;
             IsRecording = true;
-            AddSample(sel, 0f);
-            Status = "● 녹화 중: 조이스틱을 밀며 객체를 움직이세요. ■ 녹화 정지를 누르면 루프 재생";
+            AddSample(0f);
+            Status = hasSelection
+                ? "● 녹화 중 [선택 객체]: 조이스틱을 밀며 움직이세요. ■ 녹화 정지 → 전체 재생"
+                : $"● 녹화 중 [{LayerLabel(canvas)}]: 조이스틱을 밀며 레이어를 움직이세요. ■ 녹화 정지 → 전체 재생";
             StateChanged?.Invoke();
         }
 
@@ -206,7 +289,7 @@ namespace TiltBrush
             if (!IsRecording)
             {
                 Status = HasRecording
-                    ? "녹화 중이 아니에요. ▶ 재생으로 녹화를 볼 수 있어요"
+                    ? "녹화 중이 아니에요. ▶ 전체 재생으로 녹화를 볼 수 있어요"
                     : "녹화 중이 아니에요. ● 녹화 시작부터 누르세요";
                 StateChanged?.Invoke();
                 return;
@@ -226,20 +309,16 @@ namespace TiltBrush
             if (IsPlaying)
             {
                 StopPlaybackInternal(restorePose: true);
-                Status = "재생 정지 (녹화 시작 위치로 복귀)";
+                Status = "재생 정지 (재생 시작 위치로 복귀) · " + RecordingSummary();
             }
             else if (HasRecording)
             {
-                var sel = SelectionManager.m_Instance;
-                if (sel == null || !sel.HasSelection)
-                    Status = "재생하려면 녹화한 객체를 다시 선택하세요";
-                else if (!IsOn)
+                if (!IsOn)
                 {
                     IsOn = true;
                     m_HasPrevControllerPose = false;
-                    StartPlayback();
                 }
-                else StartPlayback();
+                StartPlayback();
             }
             else
             {
@@ -252,8 +331,11 @@ namespace TiltBrush
         {
             StopPlaybackInternal(restorePose: true);
             IsRecording = false;
+            m_RecordTarget = RecordTarget.None;
+            m_RecordCanvas = null;
             m_Samples.Clear();
-            Status = "녹화 삭제됨";
+            m_LayerRecordings.Clear();
+            Status = "모든 녹화 삭제됨 (레이어별 + 선택 객체)";
             StateChanged?.Invoke();
         }
 
@@ -261,41 +343,61 @@ namespace TiltBrush
         {
             if (!IsRecording) return;
             IsRecording = false;
-            var sel = SelectionManager.m_Instance;
-            if (sel != null && sel.HasSelection)
-                AddSample(sel, Time.time - m_RecordStartTime);
-            if (RecordingDuration < kMinRecordingSeconds)
+            AddSample(Time.time - m_RecordStartTime);
+            var samples = CurrentSamples;
+            float duration = samples.Count > 0
+                ? samples[samples.Count - 1].Time : 0f;
+            string label = RecordTargetLabel;
+            m_RecordTarget = RecordTarget.None;
+            m_RecordCanvas = null;
+            if (duration < kMinRecordingSeconds || samples.Count < 2)
             {
-                m_Samples.Clear();
-                Status = "녹화가 너무 짧아 버렸어요 (0.3초 이상 움직여 주세요)";
+                samples.Clear();
+                Status = $"[{label}] 녹화가 너무 짧아 버렸어요 (0.3초 이상 움직여 주세요)";
                 return;
             }
-            Status = $"녹화 완료 {RecordingDuration:0.0}초 · {m_Samples.Count}샘플";
-            if (autoPlay)
-            {
-                if (sel != null && sel.HasSelection) StartPlayback();
-                else Status += " — 객체를 다시 선택하고 ▶ 재생을 누르세요";
-            }
+            Status = $"녹화 완료 [{label}] {duration:0.0}초 · 전체: {RecordingSummary()}";
+            if (autoPlay) StartPlayback();
         }
 
+        // Play every layer recording simultaneously (each loops
+        // its own duration), plus the selection slot when a
+        // selection exists.
         private void StartPlayback()
         {
-            var sel = SelectionManager.m_Instance;
-            if (!HasRecording)
-            {
-                Status = "녹화가 없어요. ● 녹화 시작부터 누르세요";
-                return;
-            }
-            if (sel == null || !sel.HasSelection)
-            {
-                Status = "재생하려면 녹화한 객체를 다시 선택하세요";
-                return;
-            }
             EndSession();
-            m_PlayStartPose = sel.SelectionTransform;
-            m_PlayTime = 0f;
+            int started = 0;
+            foreach (var kv in m_LayerRecordings)
+            {
+                var rec = kv.Value;
+                rec.Playing = false;
+                if (kv.Key == null || rec.Samples.Count < 2) continue;
+                if (App.Scene != null && App.Scene.IsLayerDeleted(kv.Key))
+                    continue;
+                rec.PlayStartPose = kv.Key.Pose;
+                rec.PlayTime = 0f;
+                rec.Playing = true;
+                started++;
+            }
+            m_SelectionPlaying = false;
+            var sel = SelectionManager.m_Instance;
+            if (m_Samples.Count >= 2 && sel != null && sel.HasSelection)
+            {
+                m_PlayStartPose = sel.SelectionTransform;
+                m_PlayTime = 0f;
+                m_SelectionPlaying = true;
+                started++;
+            }
+            if (started == 0)
+            {
+                IsPlaying = false;
+                Status = m_Samples.Count >= 2
+                    ? "재생하려면 녹화한 객체를 다시 선택하세요 (레이어 녹화 없음)"
+                    : "녹화가 없어요. ● 녹화 시작부터 누르세요";
+                return;
+            }
             IsPlaying = true;
-            Status = $"▶ 루프 재생 중 {RecordingDuration:0.0}초 · " +
+            Status = $"▶ 전체 재생 중 [{PlayingSummary()}] · " +
                 (PlayMode == FigminPlayMode.Loop ? "반복" : "왕복") +
                 $" · {PlaySpeed:0.00}배속";
         }
@@ -304,18 +406,40 @@ namespace TiltBrush
         {
             if (!IsPlaying) return;
             IsPlaying = false;
-            var sel = SelectionManager.m_Instance;
-            if (restorePose && sel != null && sel.HasSelection)
+            foreach (var kv in m_LayerRecordings)
             {
-                sel.SelectionTransform = m_PlayStartPose;
-                SyncWidget(sel);
+                if (!kv.Value.Playing) continue;
+                kv.Value.Playing = false;
+                if (restorePose && kv.Key != null)
+                    kv.Key.Pose = kv.Value.PlayStartPose;
+            }
+            if (m_SelectionPlaying)
+            {
+                m_SelectionPlaying = false;
+                var sel = SelectionManager.m_Instance;
+                if (restorePose && sel != null && sel.HasSelection)
+                {
+                    sel.SelectionTransform = m_PlayStartPose;
+                    SyncWidget(sel);
+                }
             }
         }
 
-        private void AddSample(SelectionManager sel, float t)
+        private void AddSample(float t)
         {
-            TrTransform xf = sel.SelectionTransform;
-            m_Samples.Add(new Sample
+            TrTransform xf;
+            if (m_RecordTarget == RecordTarget.Layer)
+            {
+                if (m_RecordCanvas == null) return;
+                xf = m_RecordCanvas.Pose;
+            }
+            else
+            {
+                var sel = SelectionManager.m_Instance;
+                if (sel == null || !sel.HasSelection) return;
+                xf = sel.SelectionTransform;
+            }
+            CurrentSamples.Add(new Sample
             {
                 Time = t,
                 Translation = xf.translation,
@@ -328,33 +452,26 @@ namespace TiltBrush
         {
             if (!IsOn) return;
             var sel = SelectionManager.m_Instance;
-            if (sel == null || !sel.HasSelection ||
-                InputManager.m_Instance == null)
+            bool hasSelection = sel != null && sel.HasSelection;
+
+            // Selection lost mid selection-recording: finalize and
+            // KEEP the recording, never silently drop it.
+            if (IsRecording && m_RecordTarget == RecordTarget.Selection &&
+                !hasSelection)
             {
-                // Selection lost mid-record: finalize and KEEP the
-                // recording (reselect + play), never silently drop.
-                if (IsRecording)
-                {
-                    StopRecordingInternal(autoPlay: false);
-                    if (HasRecording)
-                        Status += " — 선택이 풀려 녹화를 마쳤어요. 객체 다시 선택 후 ▶ 재생";
-                    StateChanged?.Invoke();
-                }
-                StopPlaybackInternal(restorePose: false);
-                EndSession();
-                m_HasPrevControllerPose = false;
-                return;
+                StopRecordingInternal(autoPlay: false);
+                if (m_Samples.Count >= 2)
+                    Status += " — 선택이 풀려 녹화를 마쳤어요. 객체 다시 선택 후 ▶ 전체 재생";
+                StateChanged?.Invoke();
             }
 
             // Sample first, before any controller-tracking / UI
-            // early-outs, so a recording always gets its 30 Hz
-            // keyframes even while aiming at the panel.
-            SampleIfRecording(sel);
+            // early-outs, so recordings always get 30 Hz keyframes.
+            SampleIfRecording();
 
             if (IsPlaying)
             {
                 UpdatePlayback(sel);
-                // Keep controller reference fresh for after playback.
                 var b = InputManager.Brush;
                 if (b != null && b.Transform != null)
                 {
@@ -364,6 +481,16 @@ namespace TiltBrush
                 }
                 return;
             }
+
+            bool recordingLayer = IsRecording &&
+                m_RecordTarget == RecordTarget.Layer && m_RecordCanvas != null;
+            if (!hasSelection && !recordingLayer)
+            {
+                EndSession();
+                m_HasPrevControllerPose = false;
+                return;
+            }
+            if (InputManager.m_Instance == null) return;
 
             var brush = InputManager.Brush;
             if (brush == null || brush.Transform == null ||
@@ -388,14 +515,12 @@ namespace TiltBrush
             m_PrevControllerPos = controllerPos;
             m_PrevControllerRot = controllerRot;
 
-            // Do not fight UI interaction or an active selection grab:
-            // keep the reference pose fresh so resuming has no jump.
+            // Do not fight UI interaction or an active selection grab.
             var controls = SketchControlsScript.m_Instance;
             if (controls != null &&
                 (controls.IsUserInteractingWithUI() ||
                  controls.IsUserInteractingWithSelectionWidget()))
             {
-                SampleIfRecording(sel);
                 return;
             }
 
@@ -404,15 +529,10 @@ namespace TiltBrush
             else stick = stick.normalized *
                 ((stick.magnitude - kStickDeadzone) / (1f - kStickDeadzone));
 
-            // Movement ONLY while the thumbstick is pushed, and
-            // never while the selection tool is active. figmin1
-            // applied controller translation/rotation every frame,
-            // so moving the hand to select several objects dragged
-            // and rotated the growing selection apart. With the
-            // stick neutral (or while selecting) selection behaves
-            // exactly as stock; the reference pose above stays
-            // fresh so engaging the stick never jumps.
-            bool selecting = sel.SelectionToolIsHot ||
+            // Movement ONLY while the thumbstick is pushed, never
+            // while selecting: selection stays stock behaviour and
+            // several objects can be selected without scattering.
+            bool selecting = (sel != null && sel.SelectionToolIsHot) ||
                 (SketchSurfacePanel.m_Instance != null &&
                  SketchSurfacePanel.m_Instance.ActiveToolType ==
                      BaseTool.ToolType.SelectionTool);
@@ -425,34 +545,33 @@ namespace TiltBrush
                 }
                 return;
             }
+            m_LastActivityTime = Time.time;
 
             Transform attach = brush.Geometry != null
                 ? brush.Geometry.ToolAttachPoint : brush.Transform;
-
-            var widget = sel.SelectionWidgetInstance;
-            Vector3 centre = widget != null
-                ? widget.transform.position
-                : App.Scene.SelectionCanvas.Pose.translation;
+            Vector3 centre = recordingLayer
+                ? m_RecordCanvas.Pose.translation
+                : (sel.SelectionWidgetInstance != null
+                    ? sel.SelectionWidgetInstance.transform.position
+                    : App.Scene.SelectionCanvas.Pose.translation);
             float dist = Vector3.Distance(controllerPos, centre);
             float distFactor = Mathf.Clamp(dist, 0.7f, 3.5f) / 1.5f;
             Vector3 stickDelta = (attach.forward * stick.y + attach.right * stick.x) *
                 (kBaseSpeed * SpeedScale * distFactor * Time.deltaTime);
-
             Vector3 worldDelta = controllerDelta + stickDelta;
             float rotAngle = Quaternion.Angle(Quaternion.identity, controllerRotDelta);
-            bool active = stick != Vector2.zero ||
-                controllerDelta.magnitude > kMoveActivityThreshold ||
-                rotAngle > 0.05f;
-            if (active) m_LastActivityTime = Time.time;
+            if (worldDelta.sqrMagnitude <= 0f && rotAngle <= 0.01f) return;
 
-            if (worldDelta.sqrMagnitude > 0f || rotAngle > 0.01f)
+            if (recordingLayer)
+            {
+                ApplyLayerDelta(worldDelta, controllerRotDelta, centre);
+            }
+            else
             {
                 if (!m_SessionActive) BeginSession(sel);
                 ApplyWorldDelta(sel, worldDelta, controllerRotDelta, centre);
                 RecordMove(sel, final: false);
             }
-
-            SampleIfRecording(sel);
 
             if (m_SessionActive && !IsRecording &&
                 Time.time - m_LastActivityTime > kIdleFinalizeSeconds)
@@ -461,46 +580,74 @@ namespace TiltBrush
             }
         }
 
-        private void SampleIfRecording(SelectionManager sel)
+        private void SampleIfRecording()
         {
             if (!IsRecording) return;
             float t = Time.time - m_RecordStartTime;
             if (t >= m_NextSampleTime)
             {
-                AddSample(sel, t);
+                AddSample(t);
                 m_NextSampleTime = t + kSampleInterval;
             }
         }
 
-        private void UpdatePlayback(SelectionManager sel)
+        private static TrTransform SampleAt(List<Sample> samples,
+            float playTime, FigminPlayMode mode)
         {
-            float duration = RecordingDuration;
-            if (duration <= 0f) { StopPlaybackInternal(restorePose: true); return; }
-            m_PlayTime += Time.deltaTime * PlaySpeed;
+            float duration = samples[samples.Count - 1].Time;
             float t;
-            if (PlayMode == FigminPlayMode.Loop)
+            if (mode == FigminPlayMode.Loop)
             {
-                t = Mathf.Repeat(m_PlayTime, duration);
+                t = Mathf.Repeat(playTime, duration);
             }
             else
             {
-                float cycle = Mathf.Repeat(m_PlayTime, duration * 2f);
+                float cycle = Mathf.Repeat(playTime, duration * 2f);
                 t = cycle <= duration ? cycle : duration * 2f - cycle;
             }
-            // Find bracketing samples (recordings are short; linear
-            // scan from the end is fine and handles ping-pong).
-            int i = m_Samples.Count - 2;
-            while (i > 0 && m_Samples[i].Time > t) i--;
-            Sample a = m_Samples[i];
-            Sample b = m_Samples[i + 1];
+            int i = samples.Count - 2;
+            while (i > 0 && samples[i].Time > t) i--;
+            Sample a = samples[i];
+            Sample b = samples[i + 1];
             float span = Mathf.Max(b.Time - a.Time, 1e-4f);
             float f = Mathf.Clamp01((t - a.Time) / span);
-            TrTransform xf = sel.SelectionTransform;
-            xf.translation = Vector3.Lerp(a.Translation, b.Translation, f);
-            xf.rotation = Quaternion.Slerp(a.Rotation, b.Rotation, f);
-            xf.scale = Mathf.Lerp(a.Scale, b.Scale, f);
-            sel.SelectionTransform = xf;
-            SyncWidget(sel);
+            return TrTransform.TRS(
+                Vector3.Lerp(a.Translation, b.Translation, f),
+                Quaternion.Slerp(a.Rotation, b.Rotation, f),
+                Mathf.Lerp(a.Scale, b.Scale, f));
+        }
+
+        private void UpdatePlayback(SelectionManager sel)
+        {
+            bool any = false;
+            foreach (var kv in m_LayerRecordings)
+            {
+                var rec = kv.Value;
+                if (!rec.Playing || kv.Key == null) continue;
+                any = true;
+                rec.PlayTime += Time.deltaTime * PlaySpeed;
+                kv.Key.Pose = SampleAt(rec.Samples, rec.PlayTime, PlayMode);
+            }
+            if (m_SelectionPlaying && sel != null && sel.HasSelection &&
+                m_Samples.Count >= 2)
+            {
+                any = true;
+                m_PlayTime += Time.deltaTime * PlaySpeed;
+                sel.SelectionTransform =
+                    SampleAt(m_Samples, m_PlayTime, PlayMode);
+                SyncWidget(sel);
+            }
+            if (!any) StopPlaybackInternal(restorePose: false);
+        }
+
+        private void ApplyLayerDelta(Vector3 worldDelta,
+            Quaternion worldRotDelta, Vector3 centre)
+        {
+            TrTransform pose = m_RecordCanvas.Pose;
+            pose.translation = centre + worldDelta +
+                worldRotDelta * (pose.translation - centre);
+            pose.rotation = worldRotDelta * pose.rotation;
+            m_RecordCanvas.Pose = pose;
         }
 
         private void ApplyWorldDelta(SelectionManager sel, Vector3 worldDelta,
@@ -513,8 +660,6 @@ namespace TiltBrush
             Quaternion invCanvasRot = Quaternion.Inverse(canvasPose.rotation);
             TrTransform xf = sel.SelectionTransform;
 
-            // Rotate about the object centre, then translate: the
-            // selection origin orbits the centre by the same delta.
             Vector3 origin = App.Scene.SelectionCanvas.Pose.translation;
             Vector3 newOrigin = centre + worldDelta +
                 worldRotDelta * (origin - centre);
@@ -529,8 +674,6 @@ namespace TiltBrush
 
         private void SyncWidget(SelectionManager sel)
         {
-            // Keep the selection box glued to the moved object without
-            // recomputing bounds every frame.
             var widget = sel.SelectionWidgetInstance;
             if (widget != null)
             {
@@ -543,8 +686,6 @@ namespace TiltBrush
         {
             m_SessionActive = true;
             m_LastActivityTime = Time.time;
-            // Record the pre-move state; later commands merge into
-            // this one and update the end state.
             RecordMove(sel, final: false);
         }
 
