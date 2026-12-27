@@ -572,8 +572,8 @@ namespace TiltBrush
                 if (toFingers.sqrMagnitude > 0.0001f)
                     fingerDir = toFingers.normalized;
             }
-            Vector3 iconPos = wrist - fingerDir * 0.065f +
-                Vector3.up * 0.02f;
+            Vector3 iconPos = wrist - fingerDir * 0.085f +
+                Vector3.up * 0.025f;
             m_WristIcon.transform.position = iconPos;
             Camera cam = App.VrSdk != null
                 ? App.VrSdk.GetVrCamera() : Camera.main;
@@ -597,8 +597,8 @@ namespace TiltBrush
             {
                 float dist = Vector3.Distance(
                     TrackingToWorld(tipLocal), iconPos);
-                if (dist > 0.11f) m_WristPressArmed = true;
-                else if (dist < 0.065f && m_WristPressArmed &&
+                if (dist > 0.16f) m_WristPressArmed = true;
+                else if (dist < 0.10f && m_WristPressArmed &&
                          Time.time >= m_WristPressCooldownUntil &&
                          SketchControlsScript.m_Instance != null)
                 {
@@ -631,7 +631,7 @@ namespace TiltBrush
             quad.name = "WristDisc";
             Destroy(quad.GetComponent<Collider>());
             quad.transform.SetParent(m_WristIcon.transform, false);
-            quad.transform.localScale = new Vector3(0.095f, 0.095f, 1f);
+            quad.transform.localScale = new Vector3(0.16f, 0.16f, 1f);
             Shader sh = Shader.Find("Sprites/Default") ??
                 Shader.Find("Unlit/Color");
             m_WristIconMat = new Material(sh) { mainTexture = tex };
@@ -640,13 +640,13 @@ namespace TiltBrush
             textGo.transform.SetParent(m_WristIcon.transform, false);
             textGo.transform.localPosition = new Vector3(0f, 0f, -0.004f);
             m_WristIconText = textGo.AddComponent<TextMeshPro>();
-            m_WristIconText.fontSize = 0.026f;
+            m_WristIconText.fontSize = 0.042f;
             m_WristIconText.alignment = TextAlignmentOptions.Center;
             m_WristIconText.verticalAlignment =
                 VerticalAlignmentOptions.Middle;
             m_WristIconText.color = Color.white;
             m_WristIconText.rectTransform.sizeDelta =
-                new Vector2(0.17f, 0.05f);
+                new Vector2(0.28f, 0.08f);
         }
 
         public float RateScale { get; private set; } = 1f;
