@@ -21,7 +21,7 @@ namespace TiltBrush
         private readonly List<GameObject>[] m_Pages =
             { new List<GameObject>(), new List<GameObject>(),
               new List<GameObject>(), new List<GameObject>(),
-              new List<GameObject>() };
+              new List<GameObject>(), new List<GameObject>() };
         private readonly List<TextOptionButton> m_GestureButtons =
             new List<TextOptionButton>();
         private TextOptionButton m_GestureOnButton;
@@ -30,11 +30,16 @@ namespace TiltBrush
         private TextOptionButton m_StyleButton;
         private TextOptionButton m_DetectButton;
         private TextOptionButton m_PaletteToggleButton;
+        private TextOptionButton m_FigminButton;
+        private TextOptionButton m_FigminRecordButton;
+        private TextOptionButton m_FigminPlayButton;
+        private TextOptionButton m_FigminModeButton;
+        private TextOptionButton m_FigminStatusButton;
         private TextOptionButton m_StatusButton;
         private bool m_Built;
         private static readonly string[] PageNames =
-            { "1/5 켜기·모드·대상", "2/5 프리셋 A", "3/5 프리셋 B",
-              "4/5 양·크기·세부", "5/5 손가락 제스처" };
+            { "1/6 켜기·모드·대상", "2/6 프리셋 A", "3/6 프리셋 B",
+              "4/6 양·크기·세부", "5/6 손가락 제스처", "6/6 객체 원격이동" };
 
         protected override void Awake()
         {
@@ -167,6 +172,57 @@ namespace TiltBrush
                 m_GestureButtons.Add(b); AddToPage(4, b);
             }
 
+            // Page 6: Figmin-style remote move + motion editor for
+            // the selected grouped object (opt-in, default OFF).
+            // Joystick forward/back pushes/pulls along the
+            // controller direction; controller movement/rotation
+            // carries it remotely. Record samples pose at 30 Hz;
+            // stopping auto-plays the loop (repeat or ping-pong).
+            var half = new Vector3(0.88f, 0.8f, 1f);
+            m_FigminButton = CreateButton(parent,
+                "객체 원격이동 OFF (Figmin식)",
+                "선택한 묶음 객체 단위. 조이스틱 앞뒤=전진/후진, 좌우=옆이동, 컨트롤러 이동·회전=객체 추종",
+                SketchControlsScript.GlobalCommands.FigminMoveToggle, -1,
+                new Vector3(0f, 0.64f, z), wide);
+            AddToPage(5, m_FigminButton);
+            m_FigminRecordButton = CreateButton(parent,
+                "● 녹화 시작 (모션 에디터)",
+                "누르고 조이스틱+컨트롤러로 객체 이동·회전, 다시 누르면 정지 후 루프 재생",
+                SketchControlsScript.GlobalCommands.FigminRecordToggle, -1,
+                new Vector3(0f, 0.48f, z), wide);
+            AddToPage(5, m_FigminRecordButton);
+            m_FigminPlayButton = CreateButton(parent,
+                "▶ 재생",
+                "녹화한 움직임 루프 재생/정지 (정지하면 시작 위치로 복귀)",
+                SketchControlsScript.GlobalCommands.FigminPlayToggle, -1,
+                new Vector3(-0.46f, 0.32f, z), half);
+            AddToPage(5, m_FigminPlayButton);
+            m_FigminModeButton = CreateButton(parent,
+                "반복 재생",
+                "반복(처음부터) / 왕복(앞뒤로) 전환",
+                SketchControlsScript.GlobalCommands.FigminPlayMode, -1,
+                new Vector3(0.46f, 0.32f, z), half);
+            AddToPage(5, m_FigminModeButton);
+            AddToPage(5, CreateButton(parent,
+                "위 슬라이더=이동 속도 · 아래=재생 속도",
+                "이동 0.2~3배, 재생 0.25~3배", Cmd, -1,
+                new Vector3(0f, 0.16f, z), wide));
+            AddToPage(5, BuildSlider(parent, new Vector3(0f, 0.04f, -0.04f),
+                "이동 속도", 0.2f, 3f, 1f,
+                v => FigminMoveManager.Instance.SetSpeedScale(v.z)));
+            AddToPage(5, BuildSlider(parent, new Vector3(0f, -0.09f, -0.04f),
+                "재생 속도", 0.25f, 3f, 1f,
+                v => FigminMoveManager.Instance.SetPlaySpeed(v.z)));
+            m_FigminStatusButton = CreateButton(parent,
+                "상태: 대기 (객체를 묶어 선택하세요)",
+                "녹화는 이번 세션에만 유지되고 스케치 파일에는 저장되지 않습니다",
+                Cmd, -1, new Vector3(0f, -0.24f, z), wide);
+            AddToPage(5, m_FigminStatusButton);
+            AddToPage(5, CreateButton(parent, "녹화 삭제",
+                "녹화한 움직임 지우기",
+                SketchControlsScript.GlobalCommands.FigminClearRecording, -1,
+                new Vector3(0f, -0.38f, z), wide));
+
             // Page navigation (always visible)
             CreateButton(parent, "< 이전", "이전 페이지",
                 SketchControlsScript.GlobalCommands.TouchFxPage, -1,
@@ -254,7 +310,7 @@ namespace TiltBrush
             {
                 m_StatusButton.ButtonLabel = "상태 오류: " + e.Message;
             }
-            for (int p = 0; p < 5; p++)
+            for (int p = 0; p < 6; p++)
                 foreach (var go in m_Pages[p])
                     if (go != null) go.SetActive(p == m.PanelPage);
             m_PageLabel.ButtonLabel = PageNames[m.PanelPage];
@@ -280,6 +336,22 @@ namespace TiltBrush
             m_GestureOnButton.ButtonLabel = m.GestureEnabled
                 ? "제스처 입력 ON" : "제스처 입력 OFF";
             m_GestureOnButton.SetButtonSelected(m.GestureEnabled);
+            m_FigminButton.ButtonLabel = FigminMoveManager.Instance.IsOn
+                ? "객체 원격이동 ON (Figmin식)"
+                : "객체 원격이동 OFF (Figmin식)";
+            m_FigminButton.SetButtonSelected(FigminMoveManager.Instance.IsOn);
+            var fig = FigminMoveManager.Instance;
+            m_FigminRecordButton.ButtonLabel = fig.IsRecording
+                ? "■ 녹화 정지 → 루프 재생" : "● 녹화 시작 (모션 에디터)";
+            m_FigminRecordButton.SetButtonSelected(fig.IsRecording);
+            m_FigminPlayButton.ButtonLabel = fig.IsPlaying
+                ? "■ 재생 정지" : "▶ 재생";
+            m_FigminPlayButton.SetButtonSelected(fig.IsPlaying);
+            m_FigminModeButton.ButtonLabel =
+                fig.PlayMode == FigminPlayMode.Loop ? "반복 재생" : "왕복 재생";
+            m_FigminModeButton.SetButtonSelected(
+                fig.PlayMode == FigminPlayMode.PingPong);
+            m_FigminStatusButton.ButtonLabel = fig.Status;
             for (int i = 0; i < m_GestureButtons.Count; i++)
                 m_GestureButtons[i].ButtonLabel = m.GestureMappingLabel(i);
         }

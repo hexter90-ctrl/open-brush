@@ -86,7 +86,7 @@ namespace TiltBrush
         public int PanelPage { get; private set; }
         public void ChangePanelPage(int delta)
         {
-            PanelPage = (PanelPage + delta + 5) % 5;
+            PanelPage = (PanelPage + delta + 6) % 6;
             StateChanged?.Invoke();
         }
 

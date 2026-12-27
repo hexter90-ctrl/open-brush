@@ -240,6 +240,11 @@ namespace TiltBrush
             TouchFxGesture = 18008, // hand gesture input on/off
             TouchFxGestureMap = 18009, // iParam1 = gesture, cycle its preset
             TouchFxPaletteToggle = 18010, // Y button / wrist icon palette on-off feature
+            FigminMoveToggle = 18011, // remote grouped-object move on/off
+            FigminRecordToggle = 18012, // motion editor record start/stop
+            FigminPlayToggle = 18013, // motion editor loop play/stop
+            FigminPlayMode = 18014, // loop vs ping-pong
+            FigminClearRecording = 18015,
         }
 
         public enum ControlsType
@@ -1478,6 +1483,9 @@ namespace TiltBrush
             bool bScaleInputActive = InputManager.m_Instance.GetCommand(InputManager.SketchCommands.Scale);
             bool bScaleCommandActive =
                 bScaleInputActive
+                // Figmin remote move owns the brush thumbstick while a
+                // grouped object is selected; do not resize the brush.
+                && !FigminMoveManager.Instance.BlocksToolScale
                 && !InputManager.m_Instance.GetCommand(InputManager.SketchCommands.Activate)
                 && m_GrabBrush.grabbingWorld == false
                 && m_CurrentGazeObject == -1 // free up swipe for use by gaze object
@@ -5125,6 +5133,21 @@ namespace TiltBrush
                     break;
                 case GlobalCommands.TouchFxPaletteToggle:
                     TouchParticleManager.Instance.TogglePaletteToggleFeature();
+                    break;
+                case GlobalCommands.FigminMoveToggle:
+                    FigminMoveManager.Instance.Toggle();
+                    break;
+                case GlobalCommands.FigminRecordToggle:
+                    FigminMoveManager.Instance.ToggleRecording();
+                    break;
+                case GlobalCommands.FigminPlayToggle:
+                    FigminMoveManager.Instance.TogglePlayback();
+                    break;
+                case GlobalCommands.FigminPlayMode:
+                    FigminMoveManager.Instance.TogglePlayMode();
+                    break;
+                case GlobalCommands.FigminClearRecording:
+                    FigminMoveManager.Instance.ClearRecording();
                     break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();

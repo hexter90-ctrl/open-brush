@@ -34,6 +34,10 @@ namespace TiltBrush
 
         [SerializeField] private SelectionWidget m_SelectionWidget;
 
+        // For FigminMoveManager: undo recording and box sync while
+        // remotely moving the selection as one grouped unit.
+        public SelectionWidget SelectionWidgetInstance => m_SelectionWidget;
+
         // These are up-to-date mappings from groups to strokes and widgets in the scene. Ie., strokes
         // and widgets that have been disabled will still be in these mappings. These mappings do not
         // include things that are in the group SketchGroupTag.None (ie., ungrouped things).
