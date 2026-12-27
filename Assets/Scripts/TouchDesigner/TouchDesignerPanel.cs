@@ -182,7 +182,7 @@ namespace TiltBrush
             var half = new Vector3(0.88f, 0.8f, 1f);
             m_FigminButton = CreateButton(parent,
                 "객체 원격이동 OFF (Figmin식)",
-                "선택한 묶음 객체 단위. 조이스틱 앞뒤=전진/후진, 좌우=옆이동, 컨트롤러 이동·회전=객체 추종",
+                "선택한 묶음 객체 단위. 조이스틱을 밀고 있을 때만 이동, 선택 중에는 평소대로 (미는 동안 컨트롤러 추종)",
                 SketchControlsScript.GlobalCommands.FigminMoveToggle, -1,
                 new Vector3(0f, 0.64f, z), wide);
             AddToPage(5, m_FigminButton);
@@ -191,7 +191,7 @@ namespace TiltBrush
             // "no stop button" in the headset (figmin1 feedback).
             m_FigminRecordButton = CreateButton(parent,
                 "● 녹화 시작",
-                "객체 선택 후 누르고 조이스틱+컨트롤러로 이동·회전 (원격이동 자동 ON)",
+                "객체 선택 후 누르고 조이스틱을 밀며 이동·회전 (원격이동 자동 ON)",
                 SketchControlsScript.GlobalCommands.FigminRecordStart, -1,
                 new Vector3(-0.46f, 0.48f, z), half);
             m_FigminRecordButton.m_ColorSelected =

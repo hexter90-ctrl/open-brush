@@ -9,13 +9,17 @@
 // the transform into the strokes (existing SelectionManager path),
 // so the move persists in the sketch.
 //
-// While ON and a selection exists, the brush controller drives it:
+// While ON and a selection exists, movement happens ONLY while
+// the thumbstick is pushed (figmin2: always-on controller carry
+// dragged the selection apart while selecting several objects):
 //   - thumbstick up/down: push/pull along the controller's pointing
 //     direction (forward/back), speed scaled by distance so far
 //     objects travel faster; thumbstick left/right strafes.
-//   - controller translation + rotation: the object follows the
-//     controller's movement delta 1:1 (rotation about the object
+//   - while the stick is held, controller translation + rotation
+//     also carry the object 1:1 (rotation about the object
 //     centre), even at a distance (remote carry).
+// Stick neutral or selection tool active = stock selection
+// behaviour, zero movement.
 //
 // Motion editor (Figmin style): select the grouped object, press
 // record, move it with stick + controller while position/rotation
@@ -134,7 +138,7 @@ namespace TiltBrush
             }
             m_HasPrevControllerPose = false;
             Status = IsOn
-                ? "객체 원격이동 ON: 객체 선택 후 조이스틱 앞뒤=전진/후진, 컨트롤러 이동·회전=객체 추종"
+                ? "객체 원격이동 ON: 조이스틱을 밀고 있을 때만 이동 (앞뒤=전진/후진, 미는 동안 컨트롤러 이동·회전 추종)"
                 : "객체 원격이동 OFF";
             StateChanged?.Invoke();
         }
@@ -193,7 +197,7 @@ namespace TiltBrush
             m_NextSampleTime = 0f;
             IsRecording = true;
             AddSample(sel, 0f);
-            Status = "● 녹화 중: 조이스틱+컨트롤러로 객체를 움직이세요. ■ 녹화 정지를 누르면 루프 재생";
+            Status = "● 녹화 중: 조이스틱을 밀며 객체를 움직이세요. ■ 녹화 정지를 누르면 루프 재생";
             StateChanged?.Invoke();
         }
 
@@ -399,6 +403,28 @@ namespace TiltBrush
             if (stick.magnitude < kStickDeadzone) stick = Vector2.zero;
             else stick = stick.normalized *
                 ((stick.magnitude - kStickDeadzone) / (1f - kStickDeadzone));
+
+            // Movement ONLY while the thumbstick is pushed, and
+            // never while the selection tool is active. figmin1
+            // applied controller translation/rotation every frame,
+            // so moving the hand to select several objects dragged
+            // and rotated the growing selection apart. With the
+            // stick neutral (or while selecting) selection behaves
+            // exactly as stock; the reference pose above stays
+            // fresh so engaging the stick never jumps.
+            bool selecting = sel.SelectionToolIsHot ||
+                (SketchSurfacePanel.m_Instance != null &&
+                 SketchSurfacePanel.m_Instance.ActiveToolType ==
+                     BaseTool.ToolType.SelectionTool);
+            if (stick == Vector2.zero || selecting)
+            {
+                if (m_SessionActive && !IsRecording &&
+                    Time.time - m_LastActivityTime > kIdleFinalizeSeconds)
+                {
+                    EndSession();
+                }
+                return;
+            }
 
             Transform attach = brush.Geometry != null
                 ? brush.Geometry.ToolAttachPoint : brush.Transform;
