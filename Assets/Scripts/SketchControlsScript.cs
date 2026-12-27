@@ -245,6 +245,8 @@ namespace TiltBrush
             FigminPlayToggle = 18013, // motion editor loop play/stop
             FigminPlayMode = 18014, // loop vs ping-pong
             FigminClearRecording = 18015,
+            FigminRecordStart = 18016, // explicit record start button
+            FigminRecordStop = 18017, // explicit record stop button
         }
 
         public enum ControlsType
@@ -5148,6 +5150,12 @@ namespace TiltBrush
                     break;
                 case GlobalCommands.FigminClearRecording:
                     FigminMoveManager.Instance.ClearRecording();
+                    break;
+                case GlobalCommands.FigminRecordStart:
+                    FigminMoveManager.Instance.StartRecording();
+                    break;
+                case GlobalCommands.FigminRecordStop:
+                    FigminMoveManager.Instance.StopRecording();
                     break;
                 case GlobalCommands.Sketchbook:
                     m_PanelManager.ToggleSketchbookPanels();

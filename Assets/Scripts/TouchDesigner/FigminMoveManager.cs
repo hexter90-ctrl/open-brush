@@ -73,6 +73,23 @@ namespace TiltBrush
         public string Status { get; private set; } =
             "객체 원격이동 OFF (선택한 묶음 객체를 조이스틱+컨트롤러로 이동)";
 
+        // Live one-line state for the panel, updated every refresh
+        // so recording/playback progress is visible at a glance.
+        public string LiveStatus
+        {
+            get
+            {
+                if (IsRecording)
+                    return $"● 녹화 중 {Time.time - m_RecordStartTime:0.0}초 · " +
+                        $"{m_Samples.Count}샘플 — ■ 녹화 정지 버튼을 누르세요";
+                if (IsPlaying)
+                    return $"▶ 루프 재생 중 {RecordingDuration:0.0}초 · " +
+                        (PlayMode == FigminPlayMode.Loop ? "반복" : "왕복") +
+                        $" · {PlaySpeed:0.00}배속 — ■ 재생 정지로 멈춤";
+                return Status;
+            }
+        }
+
         // True while the stick should drive the selection instead of
         // brush size. Checked by SketchControlsScript.
         public bool BlocksToolScale =>
@@ -143,32 +160,61 @@ namespace TiltBrush
             StateChanged?.Invoke();
         }
 
-        // Record start/stop. Stopping auto-starts loop playback,
-        // like Figmin's motion editor.
-        public void ToggleRecording()
+        // Explicit start/stop (separate panel buttons). The old
+        // single toggle relabelled itself to "stop", which read as
+        // "no stop button" on the headset, and its guard also
+        // blocked stopping when the selection was lost. Start
+        // auto-enables remote move so the only prerequisite is a
+        // selection; stop always works. Stopping auto-starts loop
+        // playback, like Figmin's motion editor.
+        public void StartRecording()
         {
-            var sel = SelectionManager.m_Instance;
-            if (!IsOn || sel == null || !sel.HasSelection)
+            if (IsRecording)
             {
-                Status = "녹화하려면 먼저 원격이동을 켜고 묶음 객체를 선택하세요";
+                Status = "이미 녹화 중이에요 — ■ 녹화 정지 버튼을 누르세요";
                 StateChanged?.Invoke();
                 return;
             }
-            if (IsRecording)
+            var sel = SelectionManager.m_Instance;
+            if (sel == null || !sel.HasSelection)
             {
-                StopRecordingInternal(autoPlay: true);
+                Status = "녹화하려면 먼저 묶음 객체를 선택하세요 (선택 후 ● 녹화 시작)";
+                StateChanged?.Invoke();
+                return;
             }
-            else
+            if (!IsOn)
             {
-                StopPlaybackInternal(restorePose: true);
-                m_Samples.Clear();
-                m_RecordStartTime = Time.time;
-                m_NextSampleTime = 0f;
-                IsRecording = true;
-                AddSample(sel, 0f);
-                Status = "● 녹화 중: 조이스틱+컨트롤러로 객체를 움직이세요. 다시 누르면 정지 후 루프 재생";
+                IsOn = true;
+                m_HasPrevControllerPose = false;
             }
+            StopPlaybackInternal(restorePose: true);
+            m_Samples.Clear();
+            m_RecordStartTime = Time.time;
+            m_NextSampleTime = 0f;
+            IsRecording = true;
+            AddSample(sel, 0f);
+            Status = "● 녹화 중: 조이스틱+컨트롤러로 객체를 움직이세요. ■ 녹화 정지를 누르면 루프 재생";
             StateChanged?.Invoke();
+        }
+
+        public void StopRecording()
+        {
+            if (!IsRecording)
+            {
+                Status = HasRecording
+                    ? "녹화 중이 아니에요. ▶ 재생으로 녹화를 볼 수 있어요"
+                    : "녹화 중이 아니에요. ● 녹화 시작부터 누르세요";
+                StateChanged?.Invoke();
+                return;
+            }
+            StopRecordingInternal(autoPlay: true);
+            StateChanged?.Invoke();
+        }
+
+        public void ToggleRecording()
+        {
+            if (IsRecording) StopRecording();
+            else StartRecording();
         }
 
         public void TogglePlayback()
@@ -180,11 +226,20 @@ namespace TiltBrush
             }
             else if (HasRecording)
             {
-                StartPlayback();
+                var sel = SelectionManager.m_Instance;
+                if (sel == null || !sel.HasSelection)
+                    Status = "재생하려면 녹화한 객체를 다시 선택하세요";
+                else if (!IsOn)
+                {
+                    IsOn = true;
+                    m_HasPrevControllerPose = false;
+                    StartPlayback();
+                }
+                else StartPlayback();
             }
             else
             {
-                Status = "녹화가 없어요. 먼저 녹화하세요";
+                Status = "녹화가 없어요. ● 녹화 시작부터 누르세요";
             }
             StateChanged?.Invoke();
         }
@@ -212,13 +267,26 @@ namespace TiltBrush
                 return;
             }
             Status = $"녹화 완료 {RecordingDuration:0.0}초 · {m_Samples.Count}샘플";
-            if (autoPlay) StartPlayback();
+            if (autoPlay)
+            {
+                if (sel != null && sel.HasSelection) StartPlayback();
+                else Status += " — 객체를 다시 선택하고 ▶ 재생을 누르세요";
+            }
         }
 
         private void StartPlayback()
         {
             var sel = SelectionManager.m_Instance;
-            if (!HasRecording || sel == null || !sel.HasSelection) return;
+            if (!HasRecording)
+            {
+                Status = "녹화가 없어요. ● 녹화 시작부터 누르세요";
+                return;
+            }
+            if (sel == null || !sel.HasSelection)
+            {
+                Status = "재생하려면 녹화한 객체를 다시 선택하세요";
+                return;
+            }
             EndSession();
             m_PlayStartPose = sel.SelectionTransform;
             m_PlayTime = 0f;
@@ -259,12 +327,25 @@ namespace TiltBrush
             if (sel == null || !sel.HasSelection ||
                 InputManager.m_Instance == null)
             {
-                StopRecordingInternal(autoPlay: false);
+                // Selection lost mid-record: finalize and KEEP the
+                // recording (reselect + play), never silently drop.
+                if (IsRecording)
+                {
+                    StopRecordingInternal(autoPlay: false);
+                    if (HasRecording)
+                        Status += " — 선택이 풀려 녹화를 마쳤어요. 객체 다시 선택 후 ▶ 재생";
+                    StateChanged?.Invoke();
+                }
                 StopPlaybackInternal(restorePose: false);
                 EndSession();
                 m_HasPrevControllerPose = false;
                 return;
             }
+
+            // Sample first, before any controller-tracking / UI
+            // early-outs, so a recording always gets its 30 Hz
+            // keyframes even while aiming at the panel.
+            SampleIfRecording(sel);
 
             if (IsPlaying)
             {

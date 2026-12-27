@@ -32,6 +32,7 @@ namespace TiltBrush
         private TextOptionButton m_PaletteToggleButton;
         private TextOptionButton m_FigminButton;
         private TextOptionButton m_FigminRecordButton;
+        private TextOptionButton m_FigminStopButton;
         private TextOptionButton m_FigminPlayButton;
         private TextOptionButton m_FigminModeButton;
         private TextOptionButton m_FigminStatusButton;
@@ -185,12 +186,25 @@ namespace TiltBrush
                 SketchControlsScript.GlobalCommands.FigminMoveToggle, -1,
                 new Vector3(0f, 0.64f, z), wide);
             AddToPage(5, m_FigminButton);
+            // Start and stop are separate, always-visible buttons:
+            // the old single toggle relabelled itself and read as
+            // "no stop button" in the headset (figmin1 feedback).
             m_FigminRecordButton = CreateButton(parent,
-                "● 녹화 시작 (모션 에디터)",
-                "누르고 조이스틱+컨트롤러로 객체 이동·회전, 다시 누르면 정지 후 루프 재생",
-                SketchControlsScript.GlobalCommands.FigminRecordToggle, -1,
-                new Vector3(0f, 0.48f, z), wide);
+                "● 녹화 시작",
+                "객체 선택 후 누르고 조이스틱+컨트롤러로 이동·회전 (원격이동 자동 ON)",
+                SketchControlsScript.GlobalCommands.FigminRecordStart, -1,
+                new Vector3(-0.46f, 0.48f, z), half);
+            m_FigminRecordButton.m_ColorSelected =
+                new Color(0.85f, 0.15f, 0.15f, 0.95f);
             AddToPage(5, m_FigminRecordButton);
+            m_FigminStopButton = CreateButton(parent,
+                "■ 녹화 정지",
+                "녹화를 마치고 바로 루프 재생 (선택이 풀려도 정지 가능)",
+                SketchControlsScript.GlobalCommands.FigminRecordStop, -1,
+                new Vector3(0.46f, 0.48f, z), half);
+            m_FigminStopButton.m_ColorSelected =
+                new Color(0.85f, 0.15f, 0.15f, 0.95f);
+            AddToPage(5, m_FigminStopButton);
             m_FigminPlayButton = CreateButton(parent,
                 "▶ 재생",
                 "녹화한 움직임 루프 재생/정지 (정지하면 시작 위치로 복귀)",
@@ -216,7 +230,16 @@ namespace TiltBrush
             m_FigminStatusButton = CreateButton(parent,
                 "상태: 대기 (객체를 묶어 선택하세요)",
                 "녹화는 이번 세션에만 유지되고 스케치 파일에는 저장되지 않습니다",
-                Cmd, -1, new Vector3(0f, -0.24f, z), wide);
+                Cmd, -1, new Vector3(0f, -0.24f, z),
+                new Vector3(1.85f, 0.95f, 1f));
+            var figStatusText =
+                m_FigminStatusButton.GetComponentInChildren<TextMeshPro>();
+            if (figStatusText != null)
+            {
+                figStatusText.fontSize = 6.2f;
+                figStatusText.textWrappingMode = TextWrappingModes.Normal;
+                figStatusText.color = Color.white;
+            }
             AddToPage(5, m_FigminStatusButton);
             AddToPage(5, CreateButton(parent, "녹화 삭제",
                 "녹화한 움직임 지우기",
@@ -342,8 +365,13 @@ namespace TiltBrush
             m_FigminButton.SetButtonSelected(FigminMoveManager.Instance.IsOn);
             var fig = FigminMoveManager.Instance;
             m_FigminRecordButton.ButtonLabel = fig.IsRecording
-                ? "■ 녹화 정지 → 루프 재생" : "● 녹화 시작 (모션 에디터)";
+                ? "● 녹화 중…" : "● 녹화 시작";
             m_FigminRecordButton.SetButtonSelected(fig.IsRecording);
+            // Stop button glows red while recording so it cannot
+            // be missed; always visible either way.
+            m_FigminStopButton.ButtonLabel = fig.IsRecording
+                ? "■ 녹화 정지 ← 누르기" : "■ 녹화 정지";
+            m_FigminStopButton.SetButtonSelected(fig.IsRecording);
             m_FigminPlayButton.ButtonLabel = fig.IsPlaying
                 ? "■ 재생 정지" : "▶ 재생";
             m_FigminPlayButton.SetButtonSelected(fig.IsPlaying);
@@ -351,7 +379,13 @@ namespace TiltBrush
                 fig.PlayMode == FigminPlayMode.Loop ? "반복 재생" : "왕복 재생";
             m_FigminModeButton.SetButtonSelected(
                 fig.PlayMode == FigminPlayMode.PingPong);
-            m_FigminStatusButton.ButtonLabel = fig.Status;
+            m_FigminStatusButton.ButtonLabel = fig.LiveStatus;
+            m_FigminStatusButton.m_ColorSelected = fig.IsRecording
+                ? new Color(0.7f, 0.1f, 0.1f, 0.95f)
+                : fig.IsPlaying
+                    ? new Color(0.1f, 0.45f, 0.2f, 0.95f)
+                    : new Color(0.05f, 0.25f, 0.35f, 0.95f);
+            m_FigminStatusButton.SetButtonSelected(true);
             for (int i = 0; i < m_GestureButtons.Count; i++)
                 m_GestureButtons[i].ButtonLabel = m.GestureMappingLabel(i);
         }
